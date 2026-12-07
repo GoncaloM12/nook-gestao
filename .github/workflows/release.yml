@@ -24,7 +24,7 @@ jobs:
         with:
           node-version: 20
           cache: npm
-      - run: npm ci
+      - run: npm ci --no-audit --no-fund
       - name: Criar instalador e publicar
         run: npx electron-builder --publish always
         env:
