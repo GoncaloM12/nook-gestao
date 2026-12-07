@@ -1,0 +1,4 @@
+node_modules/
+dist/
+*.nook-tmp
+.DS_Store

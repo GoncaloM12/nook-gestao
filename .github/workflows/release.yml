@@ -1,0 +1,31 @@
+# Cria os instaladores e publica um release no GitHub sempre que se envia uma tag v* (ex.: v0.2.0).
+# A app instalada compara a sua versão com o último release e atualiza-se sozinha.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # para incluir o Mac, acrescentar "macos-latest" a esta lista
+        os: [windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Criar instalador e publicar
+        run: npx electron-builder --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

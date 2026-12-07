@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>Nook Gestão</title>
+<link rel="stylesheet" href="styles.css">
+<script src="theme-boot.js"></script>
+</head>
+<body>
+
+<!-- ===================== ecrã inicial (sem Excel) ===================== -->
+<div class="welcome" id="welcome">
+  <div class="box">
+    <div class="welcome-logo"><img src="logo.png" alt="nook"></div>
+    <h1>Bem-vinda à Nook Gestão</h1>
+    <p>Abra o Excel de controlo para começar. A app lê as encomendas, os materiais, as compras e os parâmetros, e escreve no próprio ficheiro quando carregar em <b>Guardar</b>.</p>
+    <div class="drop">
+      <button class="primary" id="btnWelcomeOpen" style="font-size:1.05rem; padding:.7rem 1.4rem">Abrir o Excel…</button>
+      <p class="small muted" style="margin:.8rem 0 0">ou arraste o ficheiro <b>.xlsx</b> para aqui</p>
+    </div>
+    <p class="small muted" id="welcomeLast"></p>
+  </div>
+</div>
+
+<!-- ===================== app ===================== -->
+<div class="shell hidden" id="shell">
+  <aside class="side">
+    <div class="brand"><img class="brand-full" src="logo.png" alt="nook"><img class="brand-icon" src="icon.png" alt="nook"><span class="brand-sub">Gestão da produção</span></div>
+    <nav class="menu" id="menu"></nav>
+    <div class="side-foot">
+      <div class="fname" id="fileName"></div>
+      <div id="fileWhen"></div>
+      <button class="sm" id="btnReload">Ler o Excel de novo</button>
+    </div>
+  </aside>
+
+  <main>
+    <div id="restoreBanner" class="banner hidden"></div>
+
+    <!-- ================= INÍCIO ================= -->
+    <section data-page="home" class="stack">
+      <div class="page-head"><div><h1 id="homeHello">Olá</h1><p id="homeDate"></p></div>
+        <div class="actions"><button class="primary" data-go="new">+ Nova encomenda</button></div></div>
+      <div class="kpis" id="homeKpis"></div>
+      <div class="grid2">
+        <div class="card"><div class="card-head"><h2>Receita e lucro por mês</h2><span class="sub">últimos 6 meses</span><div class="right legend" id="homeLegend"></div></div><div class="chart" id="homeChart"></div></div>
+        <div class="card"><div class="card-head"><h2>Precisa de atenção</h2></div><div id="homeAlerts"></div></div>
+      </div>
+      <div class="grid2 even">
+        <div class="card"><div class="card-head"><h2>Em produção e por fazer</h2><div class="right"><button class="ghost sm" data-go="orders">Ver todas</button></div></div><div id="homeQueue"></div></div>
+        <div class="card"><div class="card-head"><h2>Filamento disponível</h2><span class="sub">livre depois das encomendas ativas</span><div class="right"><button class="ghost sm" data-go="stock">Ver stock</button></div></div><div id="homeStock"></div></div>
+      </div>
+    </section>
+
+    <!-- ================= ENCOMENDAS ================= -->
+    <section data-page="orders" class="stack hidden">
+      <div class="page-head"><div><h1>Encomendas</h1><p>Clique numa encomenda para ver as peças e marcar as que já estão feitas.</p></div>
+        <div class="actions"><button id="btnPrint">Imprimir plano</button><button class="primary" data-go="new">+ Nova encomenda</button></div></div>
+      <div class="card no-print">
+        <div class="row" style="justify-content:space-between; gap:1rem">
+          <div class="chips" id="stateChips"></div>
+          <div class="search" style="min-width:16rem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="ordSearch" placeholder="Procurar nº, cliente ou produto"></div>
+        </div>
+        <div class="mini-stats" id="ordStats" style="margin-top:1rem"></div>
+      </div>
+      <div id="ordFilament"></div>
+      <div id="ordList" class="stack" style="gap:.6rem"></div>
+    </section>
+
+    <!-- ================= NOVA ENCOMENDA ================= -->
+    <section data-page="new" class="hidden">
+      <div class="page-head"><div><h1>Nova encomenda</h1><p>Preencha o cliente, junte os produtos e confirme no resumo.</p></div></div>
+      <div class="grid2">
+        <div class="stack">
+          <div class="card">
+            <h2>1. Cliente</h2>
+            <div class="form">
+              <label class="f wide">Cliente (@ Instagram)<input id="nClient" list="dlClients" placeholder="Escrever ou escolher…" autocomplete="off"></label>
+              <label class="f">Nº encomenda<input id="nId"></label>
+              <label class="f">Data<input id="nDate" type="date"></label>
+              <label class="f">Estado<select id="nState"></select></label>
+            </div>
+            <datalist id="dlClients"></datalist>
+            <div id="nNewClient" class="hidden" style="margin-top:1rem">
+              <div class="notice info" style="margin-bottom:.8rem">Cliente novo: também fica na aba <b>Clientes</b>.</div>
+              <div class="form">
+                <label class="f">Nome<input id="ncName" placeholder="opcional"></label>
+                <label class="f">Contacto<input id="ncContact" placeholder="opcional"></label>
+                <label class="f">Como nos conheceu<select id="ncHow"><option value="">—</option><option>Instagram</option><option>Amigos / família</option><option>Feira / mercado</option><option>Recomendação</option><option>Outro</option></select></label>
+              </div>
+            </div>
+            <details class="more"><summary>Pagamento e notas</summary>
+              <div class="form">
+                <label class="f">Pago?<select id="nPaid"><option value="">—</option><option>Sim</option><option>Não</option></select></label>
+                <label class="f">Recebido por<select id="nRecv"><option value="">—</option></select></label>
+                <label class="f wide">Notas<input id="nNotes" placeholder="opcional"></label>
+              </div>
+            </details>
+          </div>
+          <div class="card">
+            <h2>2. Produtos</h2>
+            <div class="row">
+              <select id="nProduct" style="flex:1; min-width:14rem"><option value="">Escolher do catálogo…</option></select>
+              <button class="primary" id="nAddProduct">Adicionar</button>
+              <button id="nAddFree">+ Peça livre</button>
+            </div>
+            <div id="nItems" style="margin-top:1rem"></div>
+          </div>
+        </div>
+        <div class="stack" style="position:sticky; top:1rem">
+          <div class="card">
+            <h2>3. Resumo</h2>
+            <div id="nSummary"></div>
+            <div id="nWarn" style="margin-top:.8rem"></div>
+            <div class="row" style="margin-top:1rem"><button class="primary" id="nSubmit">Adicionar encomenda</button><button id="nClear">Limpar</button></div>
+          </div>
+          <div class="card" id="nPendingCard"><div class="card-head"><h2>Por guardar no Excel</h2></div><div id="nPendingList"></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= STOCK ================= -->
+    <section data-page="stock" class="stack hidden">
+      <div class="page-head"><div><h1>Stock e compras</h1><p>"Livre" é o que fica na prateleira depois de feitas as encomendas ativas.</p></div>
+        <div class="actions"><button class="primary" id="btnNewPurchase">+ Registar compra</button></div></div>
+      <div class="kpis" id="stKpis"></div>
+      <div><div class="seg" id="stSeg"><button data-sub="fil" class="on">Filamentos</button><button data-sub="buy">Registar compra</button><button data-sub="hist">Histórico</button></div></div>
+      <div data-stsub="fil" class="card">
+        <div class="row" style="margin-bottom:.9rem">
+          <div class="search" style="flex:1; min-width:14rem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="stSearch" placeholder="Procurar código, cor ou marca"></div>
+          <label class="inline"><input type="checkbox" id="stOnlyLow"> só os que é preciso repor</label>
+        </div>
+        <div class="tablewrap" id="stTable"></div>
+        <div class="legend" style="margin-top:.8rem"><span><i style="background:var(--ok)"></i>Livre</span><span><i style="background:color-mix(in srgb, var(--faint) 55%, transparent)"></i>Reservado para encomendas</span><span><i style="background:var(--ink); opacity:.45; width:2px"></i>Stock mínimo</span></div>
+      </div>
+      <div data-stsub="buy" class="hidden">
+        <div class="grid2">
+          <div class="card" id="stFormCard">
+            <h2>Registar compra</h2>
+            <div class="form">
+              <label class="f wide">Filamento ou artigo<select id="pcCode"></select></label>
+              <label class="f">Data<input id="pcDate" type="date"></label>
+              <label class="f">Fornecedor<input id="pcSupplier" list="dlSuppliers" autocomplete="off"></label>
+              <label class="f">Bobines / unidades<input id="pcQty" type="number" min="1" step="1" value="1"></label>
+              <label class="f">Preço por unidade (€)<input id="pcPrice" type="number" min="0" step="0.01" placeholder="0,00"></label>
+              <label class="f">Pago por<select id="pcPayer"><option value="">—</option></select></label>
+              <label class="f wide">Notas<input id="pcNotes" placeholder="opcional"></label>
+            </div>
+            <datalist id="dlSuppliers"></datalist>
+            <div id="pcOther" class="hidden" style="margin-top:1rem">
+              <div class="form"><label class="f">Código do artigo<input id="pcOtherCode" placeholder="Ex.: Bico"></label><label class="f wide">Descrição<input id="pcOtherDesc" placeholder="Ex.: Nozzle 0.4 mm"></label></div>
+              <p class="muted small" style="margin:.5rem 0 0">Entra nas compras e no acerto entre sócios, mas não no stock de filamento.</p>
+            </div>
+            <div id="pcNewMat" class="hidden" style="margin-top:1rem">
+              <div class="notice info" style="margin-bottom:.8rem">Filamento novo: também fica na aba <b>Materiais</b>.</div>
+              <div class="form">
+                <label class="f">Material<input id="nmType" list="dlTypes" value="PLA"></label>
+                <label class="f">Código<input id="nmCode"></label>
+                <label class="f">Marca<input id="nmBrand"></label>
+                <label class="f">Cor<input id="nmColor"></label>
+                <label class="f">Peso da bobine (kg)<input id="nmKg" type="number" min="0" step="0.05" value="1"></label>
+                <label class="f">Stock mínimo (bobines)<input id="nmMin" type="number" min="0" step="0.1" value="0.3"></label>
+              </div>
+              <datalist id="dlTypes"><option>PLA</option><option>PETG</option><option>TPU</option><option>ABS</option><option>ASA</option></datalist>
+            </div>
+            <div id="pcInfo" class="small" style="margin-top:.9rem"></div>
+            <div class="row" style="margin-top:1rem"><button class="primary" id="pcAdd">Adicionar compra</button></div>
+          </div>
+          <div class="card"><h2>Compras por guardar</h2><div id="pcPending"></div></div>
+        </div>
+      </div>
+      <div data-stsub="hist" class="card hidden"><div class="tablewrap" id="stHistory"></div></div>
+    </section>
+
+    <!-- ================= DINHEIRO ================= -->
+    <section data-page="money" class="stack hidden">
+      <div class="page-head"><div><h1>Dinheiro</h1><p>Calculado pela app a partir do Excel. Encomendas em Orçamento ou Canceladas não contam como vendas.</p></div></div>
+      <div class="kpis" id="monKpis"></div>
+      <div id="monNotes"></div>
+      <div><div class="seg" id="monSeg"><button data-sub="sum" class="on">Resumo mensal</button><button data-sub="unpaid">Por receber</button><button data-sub="partners">Sócios</button><button data-sub="orders">Por encomenda</button><button data-sub="invest">Investimento e IVA</button></div></div>
+      <div data-monsub="sum" class="card"><div class="card-head"><h2>Receita e lucro por mês</h2><div class="right legend" id="monLegend"></div></div><div class="chart" id="monChart"></div><details class="more"><summary>Ver a tabela</summary><div class="tablewrap" id="monMonths"></div></details></div>
+      <div data-monsub="unpaid" class="card hidden"><div class="tablewrap" id="monUnpaid"></div></div>
+      <div data-monsub="partners" class="card hidden"><div class="tablewrap" id="monPartners"></div><div id="monPartnerNotes" style="margin-top:1rem"></div></div>
+      <div data-monsub="orders" class="card hidden"><div class="tablewrap" id="monOrders"></div></div>
+      <div data-monsub="invest" class="hidden"><div class="grid2 even" id="monInvest"></div></div>
+    </section>
+
+    <!-- ================= CALCULADORA ================= -->
+    <section data-page="calc" class="hidden">
+      <div class="page-head"><div><h1>Calculadora</h1><p>Custo de uma peça a partir dos valores do slicer.</p></div></div>
+      <div class="grid2">
+        <div class="stack">
+          <div class="card">
+            <h2>Começar de</h2>
+            <div class="form">
+              <label class="f wide">Peça de uma encomenda ativa<select id="pOrder"><option value="">—</option></select></label>
+              <label class="f wide">Produto do catálogo<select id="pExisting"><option value="">—</option></select></label>
+            </div>
+            <p class="muted small" id="pOrderInfo" style="margin-bottom:0"></p>
+          </div>
+          <div class="card">
+            <h2>Prato</h2>
+            <div class="form">
+              <label class="f wide">Nome<input id="pName" placeholder="Ex.: Árvore espiral"></label>
+              <label class="f">Peças por prato<input id="pUnits" type="number" min="1" step="1" value="1"></label>
+              <label class="f">Tempo de impressão<input id="pHours" placeholder="2h30"></label>
+              <label class="f">Trabalho manual (min)<input id="pLabour" type="number" min="0" step="1" placeholder="0"></label>
+              <label class="f">Tamanho (mm)<input id="pSize" placeholder="opcional"></label>
+            </div>
+            <h2 style="margin:1.3rem 0 .4rem">Filamentos <span class="muted small" style="font-weight:400">gramas do prato inteiro, com suportes</span></h2>
+            <div id="filaments"></div>
+            <button id="btnAddFil" class="sm" style="margin-top:.7rem">+ Adicionar cor</button>
+          </div>
+        </div>
+        <div class="stack">
+          <div class="kpis"><div class="kpi main"><div class="k">Custo por peça</div><div class="v" id="kCost">–</div><div class="s" id="kCostPlate">&nbsp;</div></div>
+            <div class="kpi"><div class="k">Custo por hora de impressora</div><div class="v" id="kPerHour">–</div><div class="s" id="kHours"></div></div></div>
+          <div class="card"><h2>De onde vem o custo</h2><div id="breakdown"></div><div id="calcWarn" style="margin-top:.8rem"></div><p class="muted tiny" id="calcParamsInfo" style="margin-bottom:0"></p></div>
+          <div class="card">
+            <div class="card-head"><h2>Produzir uma quantidade</h2><div class="right"><label class="inline">Peças <input id="oUnits" type="number" min="1" step="1" value="1" style="width:5rem"></label></div></div>
+            <div id="qtyTable"></div><div id="qtyStock"></div>
+          </div>
+          <div class="card">
+            <h2>Guardar</h2>
+            <div class="row"><button class="primary" id="btnSaveCalc">Guardar cálculo</button><button id="btnCopy">Copiar linhas para a aba Produtos</button></div>
+            <p class="muted tiny">"Copiar" põe no clipboard as colunas A–G da aba Produtos (uma linha por cor, valores por peça). No Excel, clique na coluna A da primeira linha vazia e faça Ctrl+V.</p>
+            <div id="savedList"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= DADOS ================= -->
+    <section data-page="data" class="stack hidden">
+      <div class="page-head"><div><h1>Dados</h1><p>O que mudar aqui fica a amarelo até carregar em <b>Guardar no Excel</b>.</p></div></div>
+      <div><div class="seg" id="edSeg"><button data-sub="costs" class="on">Custos</button><button data-sub="orders">Encomendas</button><button data-sub="products">Produtos</button></div></div>
+      <div data-edsub="costs" class="grid2">
+        <div class="card"><h2>Parâmetros de custo</h2><div class="form" id="paramGrid"></div></div>
+        <div class="card"><h2>Desgaste da máquina</h2><div class="tablewrap" id="wearTable"></div><p class="muted small" id="perHourSummary" style="margin-bottom:0"></p></div>
+      </div>
+      <div data-edsub="orders" class="card hidden">
+        <div class="row" style="margin-bottom:.9rem">
+          <div class="search" style="flex:1; min-width:14rem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="edOrdSearch" placeholder="Procurar nº, cliente ou produto"></div>
+          <label class="inline"><input type="checkbox" id="edOrdAll"> mostrar prontas, entregues e canceladas</label>
+        </div>
+        <div class="tablewrap" id="edOrders"></div>
+      </div>
+      <div data-edsub="products" class="card hidden">
+        <div class="search" style="margin-bottom:.9rem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="edProSearch" placeholder="Procurar produto"></div>
+        <div class="tablewrap" id="edProducts"></div>
+      </div>
+    </section>
+
+    <!-- ================= DEFINIÇÕES ================= -->
+    <section data-page="settings" class="stack hidden">
+      <div class="page-head"><div><h1>Definições</h1><p>Ficam guardadas neste computador.</p></div></div>
+      <div class="stack" style="max-width:62rem">
+        <div class="card"><h2>Aspeto</h2><div class="set-group" id="setLook"></div>
+          <details class="more" open><summary>Pré-visualização</summary><div id="setPreview"></div></details></div>
+        <div class="card"><h2>Cálculos</h2><div class="set-group" id="setCalc"></div></div>
+        <div class="card"><h2>Ficheiro</h2><div class="set-group" id="setFile"></div></div>
+        <div class="card"><h2>Atualizações</h2><div class="set-group" id="setUpdate"></div></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="pending hidden" id="pendingBar">
+  <span><b id="pendingCount">0</b> <span id="pendingWord">alterações</span> por guardar</span>
+  <button class="sm" id="btnPendingView">Ver</button>
+  <button class="sm" id="btnDiscard">Descartar</button>
+  <button class="sm primary" id="btnSave">Guardar no Excel</button>
+</div>
+<div class="toast" id="toast"></div>
+<div class="tip" id="tip"></div>
+<div id="modalRoot"></div>
+
+<script src="xlsx.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

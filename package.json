@@ -1,0 +1,44 @@
+{
+  "name": "nook-gestao",
+  "productName": "Nook Gestão",
+  "version": "0.1.0",
+  "description": "Gestão da produção 3D da The Nook Lab: encomendas, stock, dinheiro e custos, a partir do Excel de controlo.",
+  "author": "The Nook Lab",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win --publish never",
+    "dist:mac": "electron-builder --mac --publish never",
+    "release": "electron-builder --publish always"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "lab.thenook.gestao",
+    "productName": "Nook Gestão",
+    "artifactName": "Nook-Gestao-${version}-${os}-${arch}.${ext}",
+    "files": ["main.js", "preload.js", "src/**/*", "build/icon.png", "build/icon.ico", "package.json"],
+    "directories": { "buildResources": "build", "output": "dist" },
+    "publish": [{ "provider": "github", "owner": "GoncaloM12", "repo": "nook-gestao", "releaseType": "release" }],
+    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "build/icon.ico" },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Nook Gestão"
+    },
+    "mac": {
+      "target": [{ "target": "dmg", "arch": ["arm64", "x64"] }, { "target": "zip", "arch": ["arm64", "x64"] }],
+      "category": "public.app-category.business",
+      "icon": "build/icon.png"
+    }
+  }
+}
