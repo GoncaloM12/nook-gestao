@@ -45,7 +45,7 @@
         <div class="actions"><button class="primary" data-go="new">+ Nova encomenda</button></div></div>
       <div class="kpis" id="homeKpis"></div>
       <div class="grid2">
-        <div class="card"><div class="card-head"><h2>Receita e lucro por mês</h2><span class="sub">últimos 6 meses</span><div class="right legend" id="homeLegend"></div></div><div class="chart" id="homeChart"></div></div>
+        <div class="card"><div class="card-head"><h2>Receita e lucro por mês</h2><span class="sub">por mês</span><div class="right legend" id="homeLegend"></div></div><div class="chart" id="homeChart"></div></div>
         <div class="card"><div class="card-head"><h2>Precisa de atenção</h2></div><div id="homeAlerts"></div></div>
       </div>
       <div class="grid2 even">
@@ -179,10 +179,14 @@
       <div class="page-head"><div><h1>Dinheiro</h1><p>Calculado pela app a partir do Excel. Encomendas em Orçamento ou Canceladas não contam como vendas.</p></div></div>
       <div class="kpis" id="monKpis"></div>
       <div id="monNotes"></div>
-      <div><div class="seg" id="monSeg"><button data-sub="sum" class="on">Resumo mensal</button><button data-sub="unpaid">Por receber</button><button data-sub="partners">Sócios</button><button data-sub="orders">Por encomenda</button><button data-sub="invest">Investimento e IVA</button></div></div>
+      <div><div class="seg" id="monSeg"><button data-sub="sum" class="on">Resumo mensal</button><button data-sub="unpaid">Por receber</button><button data-sub="partners">Sócios e dinheiro</button><button data-sub="orders">Por encomenda</button><button data-sub="invest">Investimento e IVA</button></div></div>
       <div data-monsub="sum" class="card"><div class="card-head"><h2>Receita e lucro por mês</h2><div class="right legend" id="monLegend"></div></div><div class="chart" id="monChart"></div><details class="more"><summary>Ver a tabela</summary><div class="tablewrap" id="monMonths"></div></details></div>
       <div data-monsub="unpaid" class="card hidden"><div class="tablewrap" id="monUnpaid"></div></div>
-      <div data-monsub="partners" class="card hidden"><div class="tablewrap" id="monPartners"></div><div id="monPartnerNotes" style="margin-top:1rem"></div></div>
+      <div data-monsub="partners" class="stack hidden">
+        <div class="card"><div class="tablewrap" id="monPartners"></div><div id="monPartnerNotes" style="margin-top:1rem"></div></div>
+        <div class="card"><h2>Quem tem o dinheiro do negócio</h2><div class="tablewrap" id="monHolders"></div></div>
+        <div class="card" id="monToPassCard"><div class="tablewrap" id="monToPass"></div></div>
+      </div>
       <div data-monsub="orders" class="card hidden"><div class="tablewrap" id="monOrders"></div></div>
       <div data-monsub="invest" class="hidden"><div class="grid2 even" id="monInvest"></div></div>
     </section>
@@ -238,7 +242,7 @@
       <div><div class="seg" id="edSeg"><button data-sub="costs" class="on">Custos</button><button data-sub="orders">Encomendas</button><button data-sub="products">Produtos</button></div></div>
       <div data-edsub="costs" class="grid2">
         <div class="card"><h2>Parâmetros de custo</h2><div class="form" id="paramGrid"></div></div>
-        <div class="card"><h2>Desgaste da máquina</h2><div class="tablewrap" id="wearTable"></div><p class="muted small" id="perHourSummary" style="margin-bottom:0"></p></div>
+        <div class="card"><h2>Custo da máquina</h2><div class="tablewrap" id="wearTable"></div><p class="muted small" id="perHourSummary" style="margin-bottom:0"></p></div>
       </div>
       <div data-edsub="orders" class="card hidden">
         <div class="row" style="margin-bottom:.9rem">

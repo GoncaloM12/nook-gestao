@@ -106,7 +106,12 @@ function colorOf(m) {
   const t = String(m && m.color || "").toLowerCase(); if (!t) return "var(--soft)";
   const hit = COLOR_WORDS.find(([w]) => t.includes(w)); return hit ? hit[1] : "var(--soft)";
 }
+// quem pode pagar ou receber: os sócios e, se existir no Excel, a conta do negócio
+const payers = () => [...DATA.money.partners.map(p => p.name), ...(DATA.money.account ? [DATA.money.account] : [])];
 const dot = m => `<span class="dot" style="background:${colorOf(m)}"></span>`;
+// filamentos de uma linha de encomenda, para mostrar: bolinha + código (+ gramas quando há várias cores)
+const filsLabel = (o, withGrams) => filsOf(o).filter(f => f.code).map(f => `${dot(matByCode(f.code))} ${esc(f.code)}${withGrams ? ` <span class="muted">${num(f.grams, 1)} g</span>` : ""}`).join(" &nbsp;") || '<span class="pill warn">sem filamento</span>';
+const encRef = (field, row) => { const C = DATA.enc; const L = { qty: C.qty, grams: C.fils[0].grams, hours: C.hours, done: C.done || C.doneNew, state: C.state, paid: C.paid, recv: C.recv }[field]; return L + row; };
 
 // =====================================================================
 // barra de alterações por guardar
@@ -211,8 +216,9 @@ window.addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTi
 function niceStep(raw) { if (raw <= 0) return 1; const p = 10 ** Math.floor(Math.log10(raw)), f = raw / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; }
 const compactEur = v => Math.abs(v) >= 1000 ? num(v / 1000, Math.abs(v) >= 10000 ? 0 : 1) + " mil €" : num(v, 0) + " €";
 function monthRows(m, n) {
-  const nowK = monthKey(new Date()), rows = [];
-  for (let k = nowK - n + 1; k <= nowK; k++) {
+  const nowK = monthKey(new Date()), rows = [], first = m.months.length ? m.months[0].k : nowK;
+  // não mostra meses antes do início da atividade (mas mostra pelo menos 3)
+  for (let k = Math.min(nowK - 2, Math.max(nowK - n + 1, first)); k <= nowK; k++) {
     const x = m.months.find(z => z.k === k) || { rev: 0, gross: 0, n: 0 };
     const d = new Date(Math.floor(k / 12), k % 12, 1);
     rows.push({ label: d.toLocaleDateString("pt-PT", { month: "short" }).replace(".", ""), full: monthName(k), a: x.rev, b: x.gross, extra: `<div class="tiny" style="opacity:.75; margin-top:.2rem">${plural(x.n, "encomenda", "encomendas")}</div>` });
@@ -253,6 +259,8 @@ function renderHome() {
   if (fullyDone.length) A.push({ lvl: "info", t: `${plural(fullyDone.length, "encomenda", "encomendas")} com tudo impresso`, s: `Pode marcar como Pronta: ${fullyDone.slice(0, 3).join(", ")}`, go: "orders" });
   const old = [...new Set(DATA.orders.filter(o => o.state === "Orçamento" && daysAgo(o.date) > 14).map(o => o.id))];
   if (old.length) A.push({ lvl: "info", t: `${plural(old.length, "orçamento", "orçamentos")} sem resposta há mais de 2 semanas`, s: old.slice(0, 4).join(", "), go: "orders" });
+  const noData = DATA.orders.filter(o => isWorkState(o.state) && o.qty - orderDone(o) > 0 && (!sum(filsOf(o), f => f.grams || 0) || !parseHours(o.hoursText)));
+  if (noData.length) A.push({ lvl: "warn", t: `${plural(noData.length, "linha", "linhas")} por fazer sem peso ou horas`, s: `O custo e o filamento destas ficam a 0: ${[...new Set(noData.map(o => o.id))].slice(0, 4).join(", ")}`, go: "data", sub: "orders" });
   if (m.noPayer > .004) A.push({ lvl: "warn", t: `Compras sem "Pago por"`, s: `${eur(m.noPayer)} não entram no acerto entre sócios`, go: "stock", sub: "hist" });
   if (m.noRecv > .004) A.push({ lvl: "warn", t: `Encomendas pagas sem "Recebido por"`, s: `${eur(m.noRecv)} não entram no acerto entre sócios`, go: "data", sub: "orders" });
   const noPrice = [...new Set(DATA.orders.filter(o => !NOT_SOLD.has(o.state) && o.state !== "Cancelada" && !(o.price > 0)).map(o => o.id))].filter(id => !DATA.orders.some(o => o.id === id && o.price > 0));
@@ -268,7 +276,7 @@ function renderHome() {
   $("homeQueue").innerHTML = groups.length ? groups.slice(0, 6).map(g => `<div class="list-item click" data-open-order="${esc(g.id)}">
       <div class="main"><b>${esc(g.id)} · ${esc(g.client)}</b><span class="small muted">${esc(g.products)}</span></div>
       <div style="width:8.5rem; text-align:right" class="small"><span class="bar"><i style="width:${g.qty ? (g.qty - g.left) / g.qty * 100 : 0}%"></i></span><span class="muted">${num(g.qty - g.left, 0)}/${num(g.qty, 0)} · faltam ${fmtHours(g.hoursLeft)}</span></div></div>`).join("")
-    + (groups.length > 6 ? `<p class="small muted" style="margin:.6rem 0 0">+ ${groups.length - 6} encomendas</p>` : "")
+    + (groups.length > 6 ? `<p class="small muted" style="margin:.6rem 0 0">+ ${plural(groups.length - 6, "encomenda", "encomendas")}</p>` : "")
     : `<div class="empty"><b>Nada por imprimir</b>Todas as encomendas ativas estão feitas.</div>`;
 
   // filamento
@@ -293,7 +301,7 @@ function groupOrders(list) {
   for (const o of list) {
     if (!map.has(o.id)) map.set(o.id, { id: o.id, client: o.client, date: o.date, lines: [] });
     const done = orderDone(o), hours = parseHours(o.hoursText);
-    map.get(o.id).lines.push({ ...o, done, hours, left: o.qty - done, finished: FINISHED.has(o.state), c: pieceCost(o.code, o.grams, hours, o.labour, s) });
+    map.get(o.id).lines.push({ ...o, done, hours, left: o.qty - done, finished: FINISHED.has(o.state), c: lineCost(o, s) });
   }
   return [...map.values()].map(g => ({ ...g, qty: sum(g.lines, l => l.qty), left: sum(g.lines, l => l.left), hoursLeft: sum(g.lines, l => l.left * l.hours),
     cost: sum(g.lines, l => l.qty * l.c.total), rev: sum(g.lines, l => l.qty * l.price), states: [...new Set(g.lines.map(orderState))],
@@ -311,14 +319,14 @@ function renderOrders() {
   renderChips();
   const s = settings();
   let list = DATA.orders.filter(o => shownStates.has(orderState(o)));
-  if (ordQuery) { const ids = new Set(DATA.orders.filter(o => `${o.id} ${o.client} ${o.product} ${o.code}`.toLowerCase().includes(ordQuery)).map(o => o.id)); list = DATA.orders.filter(o => ids.has(o.id)); }
+  if (ordQuery) { const ids = new Set(DATA.orders.filter(o => `${o.id} ${o.client} ${o.product} ${filsOf(o).map(f => f.code).join(" ")}`.toLowerCase().includes(ordQuery)).map(o => o.id)); list = DATA.orders.filter(o => ids.has(o.id)); }
   const groups = groupOrders(list).sort((a, b) => (a.date || 0) - (b.date || 0));
   const pieces = sum(groups, g => g.qty), left = sum(groups, g => g.left), hoursLeft = sum(groups, g => g.hoursLeft);
   $("ordStats").innerHTML = `<div><b>${groups.length}</b><span>encomendas</span></div><div><b>${num(left, 0)}</b><span>peças por fazer de ${num(pieces, 0)}</span></div>
     <div><b>${fmtHours(hoursLeft)}</b><span>de impressora em falta</span></div><div><b>${eur(sum(groups, g => g.rev))}</b><span>valor das encomendas</span></div>`;
 
   // filamento necessário (compacto)
-  const need = new Map(); for (const g of groups) for (const l of g.lines) if (l.code && l.left > 0) need.set(l.code, (need.get(l.code) || 0) + l.left * l.c.gUsed);
+  const need = new Map(); for (const g of groups) for (const l of g.lines) if (l.left > 0) for (const pt of l.c.parts) if (pt.code) need.set(pt.code, (need.get(pt.code) || 0) + l.left * pt.gUsed);
   const fil = [...need].map(([code, g]) => { const st = shelfG(code, s); return { code, g, st, m: matByCode(code), ok: !isFinite(st) || st >= g }; }).sort((a, b) => a.ok - b.ok || b.g - a.g);
   const short = fil.filter(f => !f.ok);
   $("ordFilament").innerHTML = fil.length ? `<div class="card"><details ${short.length ? "open" : ""} class="more" style="margin:0"><summary style="margin:0; color:var(--ink); font-size:1rem">
@@ -334,11 +342,11 @@ function renderOrders() {
 function orderCard(g, s) {
   const done = g.qty - g.left, open = OPEN_ORDERS.has(g.id), allFinished = g.states.every(x => FINISHED.has(x));
   const rows = g.lines.map(l => `<tr class="${l.left === 0 && l.qty > 0 ? "dim" : ""}">
-      <td><b>${esc(l.product)}</b><span class="sub-line">${dot(l.c.m)} ${esc(l.code)} ${esc(matLabel(l.c.m))}${l.c.noPrice ? ' <span class="pill bad">sem compras</span>' : ""}</span></td>
+      <td><b>${esc(l.product)}</b><span class="sub-line">${l.c.parts.filter(f => f.code).length > 1 ? filsLabel(l, true) : `${filsLabel(l)} ${esc(matLabel(l.c.m))}`}${l.c.noPrice ? ' <span class="pill bad">sem compras</span>' : ""}</span></td>
       <td class="num">${num(l.qty, 0)}</td>
       <td class="num">${l.finished ? num(l.qty, 0) : `<span class="stepper no-print"><button data-step="-1" data-row="${l.row}" aria-label="Menos">−</button><input type="number" min="0" max="${l.qty}" value="${l.done}" data-done="${l.row}" class="${isPending("Encomendas", "Z" + l.row) ? "changed" : ""}" aria-label="Peças feitas"><button data-step="1" data-row="${l.row}" aria-label="Mais">+</button></span>`}</td>
       <td class="num">${l.left ? `<b>${num(l.left, 0)}</b>` : '<span class="pill ok">Feito</span>'}</td>
-      <td class="num cx">${num(l.grams, 1)} g</td><td class="num">${l.hours ? fmtHours(l.hours) : "–"}</td>
+      <td class="num cx">${num(l.c.grams, 1)} g</td><td class="num">${l.hours ? fmtHours(l.hours) : "–"}</td>
       <td class="num cx">${eur(l.c.fil, 3)}</td><td class="num cx">${eur(l.c.elec + l.c.wear, 3)}</td>${s.rate ? `<td class="num cx">${eur(l.c.labour, 3)}</td>` : ""}
       <td class="num">${eur(l.c.total)}</td><td class="num">${l.price ? eur(l.price) : '<span class="muted">–</span>'}</td></tr>
       ${l.notes ? `<tr class="dim"><td colspan="12" class="small" style="padding-top:0">📝 ${esc(l.notes)}</td></tr>` : ""}`).join("");
@@ -375,7 +383,7 @@ $("ordList").addEventListener("change", e => {
   if (t.dataset.done) { editOrder(+t.dataset.done, "done", t.value); afterOrderEdit(); }
   if (t.dataset.orderState) { const v = t.value; if (!v) return; for (const o of DATA.orders.filter(x => x.id === t.dataset.orderState && !o_lockT(x))) editOrder(o.row, "state", v); afterOrderEdit(); toast(`${t.dataset.orderState}: estado mudado para ${v}`); }
 });
-const o_lockT = o => o.lock && o.lock.T;
+const o_lockT = o => o.lock && o.lock.state;
 function afterOrderEdit() { renderOrders(); updateCounts(); }
 $("btnPrint").onclick = () => bridge ? bridge.print() : window.print();
 
@@ -386,8 +394,8 @@ function renderNew() {
   if (NEW_INIT_FOR !== DATA.loadedAt) {
     NEW_INIT_FOR = DATA.loadedAt;
     $("nState").innerHTML = EXCEL_STATES.map(s => `<option ${s === "Confirmada" ? "selected" : ""}>${s}</option>`).join("");
-    $("nRecv").innerHTML = `<option value="">—</option>` + DATA.money.partners.map(p => `<option>${esc(p.name)}</option>`).join("");
-    $("nProduct").innerHTML = `<option value="">Escolher do catálogo…</option>` + groupedProducts().map((p, i) => `<option value="${i}">${esc(p.name)}${p.fils.length > 1 ? ` (${p.fils.length} cores)` : ""}</option>`).join("");
+    $("nRecv").innerHTML = `<option value="">—</option>` + payers().map(n => `<option>${esc(n)}</option>`).join("");
+    $("nProduct").innerHTML = `<option value="">Escolher do catálogo…</option>` + groupedProducts().map((p, i) => `<option value="${i}">${esc(p.label || p.name)}${p.fils.length > 1 ? ` (${p.fils.length} cores)` : ""}</option>`).join("");
     if (!$("nDate").value) $("nDate").value = todayISO();
   }
   if (!$("nId").dataset.touched || !$("nId").value || DATA.orders.some(o => o.id === $("nId").value)) { $("nId").value = nextOrderId(); delete $("nId").dataset.touched; }
@@ -475,7 +483,8 @@ $("nItems").addEventListener("click", e => {
 $("nAddProduct").onclick = () => {
   const v = $("nProduct").value; if (v === "") { toast("Escolha um produto da lista"); return; }
   const p = groupedProducts()[+v], sp = suggestPrice(p.name);
-  NEW_ITEMS.push({ name: p.name, qty: 1, price: sp.price, priceFrom: sp.from, parts: p.fils.map((f, j) => ({ code: f.code, grams: f.grams, hours: j === 0 ? p.hours : 0 })) });
+  const u = p.units || 1, r2 = v => Math.round(v * 100) / 100;
+  NEW_ITEMS.push({ name: p.name, qty: 1, price: sp.price, priceFrom: sp.from + (u > 1 ? ` · valores por peça (prato de ${u})` : ""), parts: p.fils.map((f, j) => ({ code: f.code, grams: r2(f.grams / u), hours: j === 0 ? p.hours / u : 0 })) });
   $("nProduct").value = ""; renderNewItems();
 };
 $("nAddFree").onclick = () => { NEW_ITEMS.push({ name: "", qty: 1, price: 0, priceFrom: "", parts: [{ code: "", grams: 0, hours: 0 }] }); renderNewItems(); };
@@ -489,21 +498,26 @@ $("nSubmit").onclick = async () => {
   if (NEW_ITEMS.some(it => !(it.price > 0)) && !(await ask("Há produtos sem preço", "Ficam a 0 € no Excel. Adicionar na mesma?", "Adicionar"))) return;
   const id = $("nId").value.trim(), client = $("nClient").value.trim(), serial = isoToSerial($("nDate").value);
   const state = $("nState").value, paid = $("nPaid").value, recv = $("nRecv").value, notes = $("nNotes").value.trim();
-  const lines = NEW_ITEMS.flatMap(it => it.parts.map((p, j) => ({ it, p, j })));
-  const row = Math.max(DATA.lastOrderRow, ...DATA.orders.map(o => o.row)) + 1;
-  if (row + lines.length - 1 > 501) { tell("Sem linhas preparadas", `A aba Encomendas só tem fórmulas até à linha 501 e esta encomenda ia até à linha ${row + lines.length - 1}. Estenda as fórmulas no Excel primeiro.`); return; }
+  // cada linha do Excel leva até N cores (colunas Filamento 1…N); se um produto tiver mais cores, continua na linha seguinte
+  const C = DATA.enc, per = C.fils.length;
+  const lines = NEW_ITEMS.flatMap(it => { const out = []; for (let k = 0; k < it.parts.length; k += per) out.push({ it, parts: it.parts.slice(k, k + per), first: k === 0 }); return out; });
+  const row = Math.max(DATA.lastOrderRow, ...DATA.orders.map(o => o.row)) + 1, limit = DATA.encFormulaRows || 501;
+  if (row + lines.length - 1 > limit) { tell("Sem linhas preparadas", `A aba Encomendas só tem fórmulas até à linha ${limit} e esta encomenda ia até à linha ${row + lines.length - 1}. Estenda as fórmulas no Excel primeiro.`); return; }
   const known = findClient(client);
-  lines.forEach(({ it, p, j }, k) => {
-    const r = row + k, checks = ["A", "B", "D"].map(c => ({ ref: c + r, expect: "" })), desc = `Nova encomenda ${id}: ${it.name}`;
-    const hoursText = j === 0 ? (p.hours ? fmtHours(p.hours) : "0") : 0;
-    const cells = { A: serial, B: id, C: known ? known.name : client, D: it.name.trim(), E: p.code, F: it.qty, G: p.grams, H: hoursText, K: j === 0 ? it.price || 0 : 0, T: state, U: paid, V: j === 0 ? notes : "", Y: recv };
-    for (const [col, v] of Object.entries(cells)) if (v !== "" && v != null) stage("Encomendas", col + r, v, null, checks, desc, col + "2");
-    DATA.orders.push({ row: r, date: serial, id, client: cells.C, product: cells.D, code: p.code, qty: it.qty, grams: p.grams, hoursText: String(hoursText), labour: 0, state,
-      notes: cells.V, doneX: 0, pack: 0, price: cells.K, paid, recv, lock: {}, isNew: true });
+  lines.forEach(({ it, parts, first }, k) => {
+    const r = row + k, checks = [C.date, C.id, C.product].map(c => ({ ref: c + r, expect: "" })), desc = `Nova encomenda ${id}: ${it.name}`;
+    const h0 = it.parts[0] ? it.parts[0].hours : 0, hoursText = first ? (h0 ? fmtHours(h0) : "0") : "0", price = first ? it.price || 0 : 0;
+    const cells = { [C.date]: serial, [C.id]: id, [C.client]: known ? known.name : client, [C.product]: it.name.trim(), [C.qty]: it.qty, [C.hours]: hoursText,
+      [C.price]: price, [C.state]: state, [C.paid]: paid, [C.notes]: first ? notes : "", [C.recv]: recv };
+    parts.forEach((p, i) => { cells[C.fils[i].code] = p.code; cells[C.fils[i].grams] = p.grams; });
+    for (const [col, v] of Object.entries(cells)) if (col && col !== "null" && v !== "" && v != null) stage("Encomendas", col + r, v, null, checks, desc, col + "2");
+    const fils = parts.map(p => ({ code: p.code, grams: p.grams }));
+    DATA.orders.push({ row: r, date: serial, id, client: cells[C.client], product: cells[C.product], fils, code: fils[0].code, grams: fils[0].grams, qty: it.qty,
+      hoursText, labour: 0, state, notes: first ? notes : "", doneX: 0, pack: 0, price, paid, recv, lock: {}, isNew: true });
   });
   if (!known) {
     const cr = Math.max(DATA.clientRows, ...DATA.clients.map(c => c.row)) + 1, checks = [{ ref: "A" + cr, expect: "" }];
-    if (cr > 302) tell("Lista de clientes cheia", "A lista de clientes chegou ao fim das fórmulas (linha 302): o cliente não foi acrescentado à aba Clientes.");
+    if (cr > (DATA.clientFormulaRows || 302)) tell("Lista de clientes cheia", `A lista de clientes chegou ao fim das fórmulas (linha ${DATA.clientFormulaRows}): o cliente não foi acrescentado à aba Clientes.`);
     else {
       const cells = { A: client, B: $("ncName").value.trim(), C: $("ncContact").value.trim(), D: $("ncHow").value };
       for (const [col, v] of Object.entries(cells)) if (v) stage("Clientes", col + cr, v, null, checks, `Cliente novo: ${client}`, col + "2");
@@ -539,7 +553,7 @@ $("btnNewPurchase").onclick = () => openSub("stSeg", "buy");
 function renderStock() {
   if (ST_INIT_FOR !== DATA.loadedAt) {
     ST_INIT_FOR = DATA.loadedAt;
-    $("pcPayer").innerHTML = `<option value="">—</option>` + DATA.money.partners.map(p => `<option>${esc(p.name)}</option>`).join("");
+    $("pcPayer").innerHTML = `<option value="">—</option>` + payers().map(n => `<option>${esc(n)}</option>`).join("");
     if (!$("pcDate").value) $("pcDate").value = todayISO();
   }
   const cur = $("pcCode").value;
@@ -653,7 +667,7 @@ function renderMoney() {
     `<tr class="total"><td>Total</td><td class="num">${sum(ms, x => x.n)}</td><td class="num">${eur(sum(ms, x => x.rev))}</td><td class="num">${eur(sum(ms, x => x.cost))}</td><td class="num">${eur(m.gross)}</td><td class="num">${eur(m.fixedAll + m.testsAll)}</td><td class="num">${eur(m.net)}</td></tr></tbody></table>` : `<div class="empty"><b>Sem vendas com data</b></div>`;
 
   // por receber
-  const who = M.partners.map(p => p.name);
+  const who = payers();
   $("monUnpaid").innerHTML = unpaidOrders.length ? `<table><thead><tr><th>Encomenda</th><th>Estado</th><th class="num">Valor</th><th class="no-print">Quem recebeu</th><th class="no-print"></th></tr></thead><tbody>` +
     unpaidOrders.map(o => `<tr data-oid="${esc(o.id)}"><td><b>${esc(o.id)} · ${esc(o.client)}</b><span class="sub-line">${o.d ? o.d.toLocaleDateString("pt-PT") : ""}${o.paid === "Parcial" ? " · pago em parte" : ""}</span></td>
       <td>${o.states.map(statePill).join(" ")}</td><td class="num"><b>${eur(o.unpaid)}</b></td>
@@ -664,12 +678,24 @@ function renderMoney() {
 
   // sócios
   const P = m.partners;
-  $("monPartners").innerHTML = P.length ? `<table><thead><tr><th>Sócio</th><th class="num">Parte</th><th class="num">Pagou</th><th class="num">Recebeu de clientes</th><th class="num">Acerto</th></tr></thead><tbody>` +
+  $("monPartners").innerHTML = P.length ? `<h2 style="font-size:1rem; margin:0 0 .6rem">Acerto entre sócios</h2><table><thead><tr><th>Sócio</th><th class="num">Parte</th><th class="num">Pagou</th><th class="num">Saldo posto</th><th class="num">Parte que lhe cabe</th><th class="num">Acerto</th></tr></thead><tbody>` +
     P.map(p => `<tr><td><b>${esc(p.name)}</b></td><td class="num">${pct(p.pct)}</td>
-      <td class="num">${eur(p.paid)}<span class="sub-line">filamento ${eur(p.fil, 0)} · equipamento ${eur(p.eq, 0)} · outras ${eur(p.other, 0)}</span></td><td class="num">${eur(p.got)}</td>
-      <td class="num">${Math.abs(p.diff) < .005 ? `<span class="pill ok">Acertado</span>` : `<span class="pill ${p.diff > 0 ? "ok" : "warn"}">${p.diff > 0 ? "Recebe" : "Paga"} ${eur(Math.abs(p.diff))}</span>`}</td></tr>`).join("") +
-    `</tbody></table><p class="muted tiny" style="margin:.7rem 0 0">"Recebe" quem pôs mais dinheiro do que a sua parte; "Paga" quem pôs menos (ou recebeu mais dos clientes).</p>`
+      <td class="num">${eur(p.paid)}<span class="sub-line">filamento ${eur(p.fil, 0)} · equipamento ${eur(p.eq, 0)} · outras ${eur(p.other, 0)}</span></td>
+      <td class="num">${eur(p.net)}<span class="sub-line">recebeu ${eur(p.got, 0)} · deu ${eur(p.gave, 0)} · levantou ${eur(p.took, 0)}</span></td><td class="num">${eur(p.share)}</td>
+      <td class="num">${Math.abs(p.diff) < .005 ? `<span class="pill ok">Acertado</span>` : `<span class="pill ${p.diff > 0 ? "ok" : "warn"}">${p.diff > 0 ? "Tem a receber" : "Tem a pagar"} ${eur(Math.abs(p.diff))}</span>`}</td></tr>`).join("") +
+    `</tbody></table><p class="muted tiny" style="margin:.7rem 0 0">Saldo posto = o que pagou − o que recebeu de clientes + o que deu (transferências e dinheiro passado para a conta) − o que levantou. Igual à aba Sócios do Excel.</p>`
     : `<div class="empty"><b>Sem sócios</b>Não encontrei a lista de sócios na aba Parâmetros.</div>`;
+  const Hd = m.holders || [];
+  $("monHolders").innerHTML = Hd.length ? `<table><thead><tr><th>Quem tem</th><th class="num">Recebeu</th><th class="num">Pagou</th><th class="num">Transferências</th><th class="num">Lucros levantados</th><th class="num">Tem em mão</th></tr></thead><tbody>` +
+    Hd.map(h => `<tr><td><b>${esc(h.name)}</b>${h.isAccount ? ' <span class="pill acc">conta</span>' : ""}</td><td class="num">${eur(h.rec)}</td><td class="num">${eur(h.out)}</td><td class="num">${eur(h.tr)}</td><td class="num">${eur(h.wd)}</td>
+      <td class="num" style="${h.hand < -0.004 ? "color:var(--bad)" : ""}"><b>${eur(h.hand)}</b></td></tr>`).join("") +
+    `<tr class="total"><td>Total</td><td class="num">${eur(sum(Hd, h => h.rec))}</td><td class="num">${eur(sum(Hd, h => h.out))}</td><td class="num">${eur(sum(Hd, h => h.tr))}</td><td class="num">${eur(sum(Hd, h => h.wd))}</td><td class="num">${eur(sum(Hd, h => h.hand))}</td></tr></tbody></table>
+    <p class="muted tiny" style="margin:.7rem 0 0">Valores negativos são dinheiro que a pessoa adiantou do bolso. Igual ao quadro "Dinheiro do negócio" do Resumo.</p>` : "";
+  const tp = m.toPass || [];
+  $("monToPass").innerHTML = tp.length ? `<h2 style="font-size:1rem; margin:0 0 .6rem">Recebido por um sócio e ainda não passado para a conta</h2><table><thead><tr><th>Encomenda</th><th>Quem recebeu</th><th class="num">Valor</th><th class="no-print"></th></tr></thead><tbody>` +
+    tp.map(l => `<tr><td><b>${esc(l.o.id)}</b> · ${esc(l.o.product)}<span class="sub-line">${esc(l.o.client)}</span></td><td>${esc(l.o.recv)}</td><td class="num">${eur(l.rev)}</td>
+      <td class="no-print"><button class="sm" data-pass="${l.o.row}">Já passou para a conta</button></td></tr>`).join("") + `</tbody></table>` : "";
+  $("monToPassCard").classList.toggle("hidden", !tp.length);
   const pn = [];
   if (m.noPayer > .004) pn.push(`<div class="notice warn">Compras sem "Pago por": ${eur(m.noPayer)} não entram no acerto.</div>`);
   if (m.noRecv > .004) pn.push(`<div class="notice warn">Encomendas pagas sem "Recebido por": ${eur(m.noRecv)} não entram no acerto.</div>`);
@@ -695,6 +721,10 @@ function renderMoney() {
       <p class="small muted">Contam as encomendas vendidas (sem Orçamento nem Cancelada) com data em ${M.year}. Limite de tolerância: ${eur(M.vatTol, 0)}.</p>
       <p class="small muted" style="margin-bottom:0">Custos fixos mensais: ${eur(M.fixedMonthly)} (aba Parâmetros).</p></div>`;
 }
+document.querySelector('[data-page="money"]').addEventListener("click", e => {
+  const b = e.target.closest("[data-pass]"); if (!b) return;
+  editOrder(+b.dataset.pass, "passed", "Sim"); renderMoney(); toast("Marcado como passado para a conta do negócio");
+});
 $("monUnpaid").addEventListener("click", e => {
   if (!e.target.matches("[data-pay]")) return;
   const tr = e.target.closest("tr"), id = tr.dataset.oid, who = tr.querySelector("[data-recv]").value;
@@ -713,7 +743,7 @@ function renderOrderPicker() {
     [...byOrder].map(([id, ps]) => `<optgroup label="${esc(id)} · ${esc(ps[0].client)}">` + ps.map(p => `<option value="${p.key}">${esc(p.name)} · faltam ${p.left}</option>`).join("") + `</optgroup>`).join("");
   if (plates.some(p => String(p.key) === cur)) sel.value = cur; else $("pOrderInfo").textContent = "";
   const curP = $("pExisting").value;
-  $("pExisting").innerHTML = `<option value="">—</option>` + groupedProducts().map((p, i) => `<option value="${i}">${esc(p.name)}${p.fils.length > 1 ? ` (${p.fils.length} cores)` : ""}</option>`).join("");
+  $("pExisting").innerHTML = `<option value="">—</option>` + groupedProducts().map((p, i) => `<option value="${i}">${esc(p.label || p.name)}${p.fils.length > 1 ? ` (${p.fils.length} cores)` : ""}</option>`).join("");
   $("pExisting").value = curP;
   if (!$("filaments").children.length) addFilRow();
 }
@@ -722,7 +752,7 @@ function loadOrderPlate(key) {
   const first = p.lines[0];
   $("pName").value = `${p.id} · ${p.name}`; $("pUnits").value = 1; $("pHours").value = p.hours ? fmtHours(p.hours) : "";
   $("pLabour").value = first.labour || ""; $("pSize").value = "";
-  $("filaments").innerHTML = ""; p.lines.forEach(o => addFilRow(o.code || "", o.grams || ""));
+  $("filaments").innerHTML = ""; p.lines.flatMap(filsOf).forEach(f => addFilRow(f.code || "", f.grams || ""));
   $("oUnits").value = p.left; $("pExisting").value = "";
   $("pOrderInfo").textContent = `${p.client} · valores por peça da aba Encomendas · faltam ${p.left} de ${first.qty}`;
   recalc();
@@ -749,7 +779,7 @@ function compute() {
 function recalc() {
   if (!DATA || !$("filaments").children.length) return;
   const c = compute(), u = c.units;
-  $("calcParamsInfo").textContent = `Luz ${eur(elecPerHour(c.s), 4)}/h + desgaste ${eur(c.s.wear, 3)}/h · falha ${pct(c.s.fail)} · preço do filamento: ${({ max: "mais alto pago", last: "última compra", avg: "médio" })[c.s.basis]}. Muda em Dados e Definições.`;
+  $("calcParamsInfo").textContent = `${c.s.machine ? `Máquina ${eur(c.s.wear, 3)}/h` : `Luz ${eur(elecPerHour(c.s), 4)}/h + desgaste ${eur(c.s.wear, 3)}/h`} · falha ${pct(c.s.fail)} · preço do filamento: ${({ max: "mais alto pago", last: "última compra", avg: "médio" })[c.s.basis]}. Muda em Dados e Definições.`;
   for (const f of c.fils) {
     const info = f.el.querySelector(".filinfo");
     if (!f.m) { info.innerHTML = ""; continue; }
@@ -817,11 +847,16 @@ $("savedList").onclick = e => { const o = e.target.dataset.open, d = e.target.da
 subTabs("edSeg", "edsub");
 function renderData() {
   const s = settings(), P = DATA.params;
-  $("paramGrid").innerHTML = PARAMS.map(def => {
+  $("paramGrid").innerHTML = PARAMS.filter(def => P[def.key] && P[def.key].row != null && !(s.machineDetail && (def.group === "machine" || def.key === "kwh" || def.key === "machine"))).map(def => {
     const p = P[def.key], v = def.pct ? +(p.value * 100).toFixed(2) : p.value, dis = p.row == null || p.locked;
     return `<label class="f">${def.title} (${def.unit})<input type="number" step="any" data-param="${def.key}" value="${v}" ${dis ? "disabled title='Não encontrado ou é fórmula no Excel'" : ""} class="${p.row && isPending("Parâmetros", "B" + p.row) ? "changed" : ""}"></label>`;
   }).join("");
-  if (DATA.wear.length) {
+  if (s.machineDetail) {
+    const mk = ["mPrinter", "mResale", "mLife", "mWatts", "kwh", "mOther"].map(k => PARAMS.find(d => d.key === k)).filter(d => P[d.key] && P[d.key].row != null);
+    $("wearTable").innerHTML = `<div class="form">${mk.map(def => { const p = P[def.key]; return `<label class="f">${def.title} (${def.unit})<input type="number" step="any" data-param="${def.key}" value="${+(+p.value).toFixed(4)}" ${p.locked ? "disabled title='É uma fórmula no Excel'" : ""} class="${isPending("Parâmetros", "B" + p.row) ? "changed" : ""}"></label>`; }).join("")}</div>`;
+  } else if (s.machine) {
+    $("wearTable").innerHTML = `<p class="small muted" style="margin-top:0">O vosso Excel usa um valor único para a máquina: <b>Custo da máquina por hora</b>, nos parâmetros ao lado.</p>`;
+  } else if (DATA.wear.length) {
     $("wearTable").innerHTML = `<table class="edit"><thead><tr><th>Componente</th><th class="num">Custo (€)</th><th class="num">Duração (h)</th><th class="num">€/hora</th></tr></thead><tbody>` +
       DATA.wear.map(w => `<tr><td>${esc(w.label)}</td>
         <td class="num"><input class="n ${isPending("Parâmetros", "C" + w.row) ? "changed" : ""}" type="number" step="any" data-wear="${w.row}" data-f="cost" value="${+w.cost.toFixed(2)}" ${w.lockC ? "disabled title='Fórmula no Excel'" : ""}></td>
@@ -836,22 +871,24 @@ function renderData() {
 }
 function updatePerHourSummary() {
   const s = settings();
-  $("perHourSummary").innerHTML = `Cada hora de impressão custa <b>${eur(elecPerHour(s) + s.wear, 3)}</b>: luz ${eur(elecPerHour(s), 4)} + desgaste ${eur(s.wear, 3)}.`;
+  const P2 = DATA.params;
+  $("perHourSummary").innerHTML = s.machineDetail ? `Cada hora de impressão custa <b>${eur(s.wear, 4)}</b>: depreciação ${eur(P2.mLife.value > 0 ? (P2.mPrinter.value - P2.mResale.value) / P2.mLife.value : 0, 4)} + eletricidade ${eur(P2.mWatts.value / 1000 * P2.kwh.value, 4)}${P2.mOther.value ? " + outros " + eur(P2.mOther.value, 4) : ""}.`
+    : s.machine ? `Cada hora de impressão custa <b>${eur(s.wear, 3)}</b>.` : `Cada hora de impressão custa <b>${eur(elecPerHour(s) + s.wear, 3)}</b>: luz ${eur(elecPerHour(s), 4)} + desgaste ${eur(s.wear, 3)}.`;
   const t = $("wearTotal"); if (t) t.textContent = eur(s.wear, 3);
 }
 function renderEditOrders() {
   const q = $("edOrdSearch").value.trim().toLowerCase(), all = $("edOrdAll").checked, s = settings();
-  const list = DATA.orders.filter(o => (all || !INACTIVE.has(o.state) || EDIT_KEEP.has(o.row)) && (!q || `${o.id} ${o.client} ${o.product} ${o.code}`.toLowerCase().includes(q)));
+  const list = DATA.orders.filter(o => (all || !INACTIVE.has(o.state) || EDIT_KEEP.has(o.row)) && (!q || `${o.id} ${o.client} ${o.product} ${filsOf(o).map(f => f.code).join(" ")}`.toLowerCase().includes(q)));
   const cls = ref => isPending("Encomendas", ref) ? "changed" : "";
-  $("edOrders").innerHTML = list.length ? `<table class="edit"><thead><tr><th>Encomenda</th><th>Produto</th><th class="num">Qtd</th><th class="num">Peso (g)</th><th class="num">Horas</th><th class="num">Feitas</th><th>Estado</th><th class="num">Custo/peça</th></tr></thead><tbody>` +
+  $("edOrders").innerHTML = list.length ? `<table class="edit"><thead><tr><th>Encomenda</th><th>Produto</th><th class="num">Qtd</th><th class="num">Peso 1.ª cor (g)</th><th class="num">Horas</th><th class="num">Feitas</th><th>Estado</th><th class="num">Custo/peça</th></tr></thead><tbody>` +
     list.map(o => {
-      const c = pieceCost(o.code, o.grams, parseHours(o.hoursText), o.labour, s);
-      return `<tr data-orow="${o.row}"><td><b>${esc(o.id)}</b><span class="sub-line">${esc(o.client)}</span></td><td>${esc(o.product)}<span class="sub-line">${dot(c.m)} ${esc(o.code)}</span></td>
-      <td class="num"><input class="n ${cls("F" + o.row)}" type="number" min="0" step="1" data-o="qty" value="${o.qty}" ${o.lock.F ? "disabled" : ""}></td>
-      <td class="num"><input class="n ${cls("G" + o.row)}" type="number" min="0" step="any" data-o="grams" value="${o.grams}" ${o.lock.G ? "disabled" : ""}></td>
-      <td class="num"><input class="h ${cls("H" + o.row)}" data-o="hours" value="${esc(o.hoursText)}" ${o.lock.H ? "disabled" : ""}></td>
-      <td class="num"><input class="n ${cls("Z" + o.row)}" type="number" min="0" max="${o.qty}" step="1" data-o="done" value="${orderDone(o)}" ${FINISHED.has(o.state) || o.lock.Z ? "disabled title='Pronta/Entregue contam como feitas'" : ""}></td>
-      <td><select data-o="state" class="${cls("T" + o.row)}" ${o.lock.T ? "disabled" : ""}><option value="">—</option>${EXCEL_STATES.map(x => `<option ${x === o.state ? "selected" : ""}>${x}</option>`).join("")}${o.state && !EXCEL_STATES.includes(o.state) ? `<option selected>${esc(o.state)}</option>` : ""}</select></td>
+      const c = lineCost(o, s), multi = filsOf(o).filter(f => f.code).length > 1, L = o.lock || {};
+      return `<tr data-orow="${o.row}"><td><b>${esc(o.id)}</b><span class="sub-line">${esc(o.client)}</span></td><td>${esc(o.product)}<span class="sub-line">${filsLabel(o, multi)}</span></td>
+      <td class="num"><input class="n ${cls(encRef("qty", o.row))}" type="number" min="0" step="1" data-o="qty" value="${o.qty}" ${L.qty ? "disabled" : ""}></td>
+      <td class="num"><input class="n ${cls(encRef("grams", o.row))}" type="number" min="0" step="any" data-o="grams" value="${o.grams}" ${L.grams ? "disabled" : ""} title="${multi ? "Peso da 1.ª cor" : "Peso por peça"}"></td>
+      <td class="num"><input class="h ${cls(encRef("hours", o.row))}" data-o="hours" value="${esc(o.hoursText)}" ${L.hours ? "disabled" : ""}></td>
+      <td class="num"><input class="n ${cls(encRef("done", o.row))}" type="number" min="0" max="${o.qty}" step="1" data-o="done" value="${orderDone(o)}" ${FINISHED.has(o.state) || L.done ? "disabled title='Pronta/Entregue contam como feitas'" : ""}></td>
+      <td><select data-o="state" class="${cls(encRef("state", o.row))}" ${L.state ? "disabled" : ""}><option value="">—</option>${EXCEL_STATES.map(x => `<option ${x === o.state ? "selected" : ""}>${x}</option>`).join("")}${o.state && !EXCEL_STATES.includes(o.state) ? `<option selected>${esc(o.state)}</option>` : ""}</select></td>
       <td class="num" data-ocost>${eur(c.total)}</td></tr>`;
     }).join("") + `</tbody></table>` : `<div class="empty"><b>Nenhuma linha encontrada</b></div>`;
 }
@@ -880,13 +917,13 @@ document.querySelector('[data-page="data"]').addEventListener("change", e => {
   const tr = t.closest("tr");
   if (t.dataset.o && tr) {
     const row = +tr.dataset.orow; editOrder(row, t.dataset.o, t.value);
-    const o = DATA.orders.find(x => x.row === row), refs = { qty: "F", grams: "G", hours: "H", done: "Z", state: "T" };
+    const o = DATA.orders.find(x => x.row === row);
     if (t.dataset.o === "hours") t.value = o.hoursText;
     if (t.dataset.o === "done") t.value = orderDone(o);
     if (t.dataset.o === "state") EDIT_KEEP.add(row);
     if (t.dataset.o === "state" || t.dataset.o === "qty") { renderEditOrders(); updateCounts(); return; }
-    t.classList.toggle("changed", isPending("Encomendas", refs[t.dataset.o] + row));
-    tr.querySelector("[data-ocost]").textContent = eur(pieceCost(o.code, o.grams, parseHours(o.hoursText), o.labour, s0()).total);
+    t.classList.toggle("changed", isPending("Encomendas", encRef(t.dataset.o, row)));
+    tr.querySelector("[data-ocost]").textContent = eur(lineCost(o, s0()).total);
   }
   if (t.dataset.p && tr) {
     const row = +tr.dataset.prow; editProduct(row, t.dataset.p, t.value);
@@ -916,7 +953,7 @@ function renderSettings() {
     setRow("Ao abrir a app", "", segCtl("startPage", [["home", "Início"], ["orders", "Encomendas"], ["last", "Onde fiquei"]], SETTINGS.startPage)) +
     `<div style="padding-top:.9rem"><button class="sm" id="setReset">Repor o aspeto original</button></div>`;
   $("setCalc").innerHTML =
-    setRow("Preço do filamento", "Que preço usar para o custo de cada grama.", `<select id="setBasis"><option value="max">O mais alto pago (mais prudente)</option><option value="last">O da última compra</option><option value="avg">A média das compras</option></select>`) +
+    setRow("Preço do filamento", "Que preço usar para o custo de cada grama.", `<select id="setBasis"><option value="avg">A média das compras (como o Excel)</option><option value="max">O mais alto pago (mais prudente)</option><option value="last">O da última compra</option></select>`) +
     setRow("Parâmetros de custo", "Taxa de falha, eletricidade, mão-de-obra e desgaste.", `<button class="sm" data-go="data">Abrir em Dados</button>`);
   $("setBasis").value = settings().basis;
   $("setFile").innerHTML =
@@ -1038,7 +1075,9 @@ async function discardChanges() {
 function applyOrigLocally(ch) {
   const row = splitRef(ch.ref)[1], col = splitRef(ch.ref)[0], v = ch.orig;
   if (ch.sheet === "Encomendas") { const o = DATA.orders.find(x => x.row === row); if (!o) return;
-    if (col === "F") o.qty = toNum(v) || 0; if (col === "G") o.grams = toNum(v) || 0; if (col === "H") o.hoursText = v ?? ""; if (col === "T") o.state = v || ""; if (col === "Z") o.doneX = toNum(v) || 0; if (col === "U") o.paid = v || ""; if (col === "Y") o.recv = v || ""; }
+    const C = DATA.enc;
+    if (col === C.qty) o.qty = toNum(v) || 0; if (col === C.fils[0].grams) { o.grams = toNum(v) || 0; if (o.fils && o.fils[0]) o.fils[0].grams = o.grams; } if (col === C.hours) o.hoursText = v ?? "";
+    if (col === C.state) o.state = v || ""; if (col === (C.done || C.doneNew)) o.doneX = toNum(v) || 0; if (col === C.paid) o.paid = v || ""; if (col === C.recv) o.recv = v || ""; }
   if (ch.sheet === "Produtos") { const p = DATA.products.find(x => x.row === row); if (!p) return;
     if (col === "C") p.grams = toNum(v) || 0; if (col === "D") p.hoursText = v ?? ""; if (col === "F") p.qty = toNum(v) || 0; }
   if (ch.sheet === "Parâmetros") {
@@ -1081,7 +1120,7 @@ async function start() {
   });
   const page = SETTINGS.startPage === "last" ? localStorage.getItem("nook.page") || "home" : SETTINGS.startPage;
   let cached = null; try { cached = PENDING.size ? JSON.parse(localStorage.getItem("prod3d.data") || "null") : null; } catch {}
-  if (cached && cached.orders && cached.stockInfo && cached.money) {
+  if (cached && cached.orders && cached.stockInfo && cached.money && cached.enc) {
     DATA = cached; showApp(); showPage(page); updateFileInfo(); updatePendingBar(); updateCounts();
     const b = $("restoreBanner"); b.classList.remove("hidden");
     b.innerHTML = `<span class="alert-ico info">${ICON.info}</span><span style="flex:1">Ficaram <b>${plural(PENDING.size, "alteração", "alterações")}</b> por guardar da última vez.</span><button class="sm" id="bnView">Ver</button><button class="sm primary" id="bnSave">Guardar no Excel</button>`;

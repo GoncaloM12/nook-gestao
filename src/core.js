@@ -37,9 +37,40 @@ const PARAMS = [
   { key: "fail", label: "taxa de falha", title: "Taxa de falha", unit: "%", pct: true, def: 0.05 },
   { key: "rate", label: "valor da hora de trabalho", title: "Valor da hora de trabalho", unit: "€/h", def: 0 },
   { key: "watts", label: "potência média", title: "Potência da impressora", unit: "W", def: 120 },
-  { key: "kwh", label: "preço da eletricidade", title: "Eletricidade sem IVA", unit: "€/kWh", def: 0.1711 },
+  { key: "kwh", label: "preço da eletricidade", title: "Preço da eletricidade", unit: "€/kWh", def: 0.1711 },
   { key: "vat", label: "iva da eletricidade", title: "IVA da eletricidade", unit: "%", pct: true, def: 0.23 },
+  { key: "machine", label: "custo da máquina por hora", title: "Custo da máquina por hora", unit: "€/h", def: 0 },
+  { key: "margin", label: "margem padrão", title: "Margem padrão", unit: "%", pct: true, def: 0 },
+  { key: "mPrinter", label: "preço da impressora", title: "Preço da impressora", unit: "€", def: 0, group: "machine" },
+  { key: "mResale", label: "valor de revenda", title: "Valor de revenda no fim", unit: "€", def: 0, group: "machine" },
+  { key: "mLife", label: "vida útil", title: "Vida útil", unit: "horas", def: 0, group: "machine" },
+  { key: "mWatts", label: "consumo médio", title: "Consumo a imprimir", unit: "W", def: 0, group: "machine" },
+  { key: "mOther", label: "outros custos por hora", title: "Outros custos por hora", unit: "€/h", def: 0, group: "machine" },
 ];
+// colunas da aba Encomendas: lidas pelos cabeçalhos da linha 1 (o ficheiro já mudou de formato uma vez)
+const normH = s => String(s ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+const LETTERS = Array.from({ length: 52 }, (_, i) => i < 26 ? String.fromCharCode(65 + i) : "A" + String.fromCharCode(39 + i));
+function encColumns(sh) {
+  const H = {}; for (const L of LETTERS) { const v = sh.get(L + "1"); if (v != null) H[L] = normH(v); }
+  const find = test => Object.keys(H).find(L => test(H[L])) || null;
+  const fils = [];
+  for (let i = 1; i <= 6; i++) {
+    const code = find(h => h === "filamento " + i), grams = find(h => h.startsWith("peso " + i));
+    if (code && grams) fils.push({ code, grams });
+  }
+  const c = {
+    date: find(h => h === "data"), id: find(h => h.startsWith("n") && h.includes("encomenda")), client: find(h => h.startsWith("cliente")),
+    product: find(h => h.startsWith("produto")), qty: find(h => h.startsWith("quantidade")), fils,
+    hours: find(h => h.startsWith("horas")), labour: find(h => h.startsWith("tempo de trabalho")), pack: find(h => h.startsWith("embalagem")),
+    price: find(h => h.startsWith("preco de venda")), state: find(h => h === "estado"), paid: find(h => h.startsWith("pago")),
+    notes: find(h => h.startsWith("notas")), recv: find(h => h.startsWith("recebido")), done: find(h => h.startsWith("ja feit")),
+    passed: find(h => h.startsWith("passado")),
+  };
+  if (c.date && c.id && c.product && c.qty && c.state && fils.length) return { ...c, layout: "novo" };
+  // formato antigo (uma linha por cor)
+  return { layout: "antigo", date: "A", id: "B", client: "C", product: "D", qty: "F", fils: [{ code: "E", grams: "G" }], hours: "H", labour: "I", pack: "J",
+    price: "K", state: "T", paid: "U", notes: "V", recv: "Y", done: String(sh.get("Z1") || "").toLowerCase().includes("feit") ? "Z" : null, doneNew: "Z" };
+}
 let shownStates = new Set(JSON.parse(localStorage.getItem("prod3d.states") || "null") || ["Sem estado", "Confirmada", "Em produção"]);
 
 async function parseWorkbook(buf, fileName) {
@@ -68,11 +99,26 @@ async function parseWorkbook(buf, fileName) {
   const comLastRow = Math.max(1, ...purchases.map(p => p.row));
   let comTotalRow = null; for (let r = comLastRow + 1; r <= comLastRow + 5; r++) if (sCom.get("B" + r) == null && sCom.isFormula("G" + r)) { comTotalRow = r; break; }
   const comFormulas = { C: sCom.isFormula("C" + comLastRow), G: sCom.isFormula("G" + comLastRow) };
+  // testes, ofertas e encomendas internas: gastam filamento e contam como custo, mas não são vendas
   const tests = [];
-  if (sTes) for (let r = 2; r <= 3000; r++) { const code = g(sTes, "D" + r), gr = toNum(g(sTes, "E" + r)); if (code != null && isFinite(gr)) tests.push({ code: String(code).trim(), grams: gr, date: g(sTes, "A" + r), hoursText: g(sTes, "F" + r) ?? "", type: g(sTes, "B" + r) || "", desc: g(sTes, "C" + r) || "" }); }
+  async function readUsage(sheetName, kind) {
+    const sh = await wb.sheet(sheetName); if (!sh) return;
+    const H = {}; for (const L of LETTERS) { const v = sh.get(L + "1"); if (v != null) H[L] = normH(v); }
+    const col = t => Object.keys(H).find(L => t(H[L]));
+    const cDate = col(h => h === "data"), cCode = col(h => h.startsWith("codigo")), cG = col(h => h.startsWith("peso")), cH = col(h => h.startsWith("horas")),
+      cType = col(h => h === "tipo"), cDesc = col(h => h.startsWith("descri")), cId = col(h => h.startsWith("n") && h.includes("encomenda"));
+    if (!cCode || !cG) return;
+    for (let r = 2; r <= 3000; r++) {
+      const code = sh.get(cCode + r), gr = toNum(sh.get(cG + r)); if (code == null || !isFinite(gr)) continue;
+      tests.push({ kind, code: String(code).trim(), grams: gr, date: cDate ? sh.get(cDate + r) : null, hoursText: cH ? sh.get(cH + r) ?? "" : "",
+        type: cType ? sh.get(cType + r) || "" : "", desc: (cId && sh.get(cId + r) ? sh.get(cId + r) + " · " : "") + (cDesc ? sh.get(cDesc + r) || "" : "") });
+    }
+  }
+  await readUsage("testes e ofertas", "teste");
+  await readUsage("encomendas internas", "interna");
 
   // dinheiro: investimento, sócios, custos fixos (aba Parâmetros) e outras despesas (aba Sócios)
-  const money = { start: null, year: new Date().getFullYear(), vatLimit: 15000, vatTol: 18750, fixedMonthly: 0, invest: [], partners: [], expenses: [] };
+  const money = { account: "", movements: [], start: null, year: new Date().getFullYear(), vatLimit: 15000, vatTol: 18750, fixedMonthly: 0, invest: [], partners: [], expenses: [] };
   if (sPar) {
     let sec = "";
     for (let r = 1; r <= 300; r++) {
@@ -86,6 +132,7 @@ async function parseWorkbook(buf, fileName) {
       if (low === "sócios" && String(b ?? "").toLowerCase().startsWith("%")) { sec = "soc"; continue; }
       if (sec === "inv") { if (low.startsWith("total")) { sec = ""; continue; } const v = toNum(g(sPar, "C" + r)); if (a && isFinite(v)) money.invest.push({ row: r, label: a, date: b, value: v, payer: String(g(sPar, "E" + r) || "").trim() }); }
       if (sec === "soc") { if (!a || low.startsWith("total")) { sec = ""; continue; } money.partners.push({ name: a, pct: toNum(b) || 0 }); }
+      if (low.startsWith("conta do neg") && !money.account) money.account = a;
     }
   }
   const sSoc = await wb.sheet("sócios");
@@ -94,6 +141,12 @@ async function parseWorkbook(buf, fileName) {
     for (let r = 1; r <= 400; r++) {
       const a = String(g(sSoc, "A" + r) ?? "").trim().toLowerCase(), b = String(g(sSoc, "B" + r) ?? "").trim().toLowerCase();
       if (!on) { if (a === "data" && b.startsWith("descri")) on = true; continue; }
+      // à direita: De / Para / Tipo / Valor (transferências entre sócios e levantamentos de lucros)
+      const mv = g(sSoc, "K" + r);
+      if (mv != null && mv !== "") {
+        const from = String(g(sSoc, "H" + r) || "").trim(), to = String(g(sSoc, "I" + r) || "").trim(), type = String(g(sSoc, "J" + r) || "").trim();
+        if ((from || to) && isFinite(toNum(mv))) money.movements.push({ row: r, date: g(sSoc, "G" + r), from, to, type, value: toNum(mv), notes: g(sSoc, "L" + r) || "" });
+      }
       const v = g(sSoc, "C" + r); if (v == null || v === "") continue;
       money.expenses.push({ row: r, date: g(sSoc, "A" + r), desc: g(sSoc, "B" + r) || "", value: toNum(v), isText: typeof v !== "number", payer: String(g(sSoc, "D" + r) || "").trim() });
     }
@@ -118,34 +171,56 @@ async function parseWorkbook(buf, fileName) {
     }
   }
   const products = [];
-  if (sPro) for (let r = 2; r <= 1000; r++) {
-    const name = g(sPro, "A" + r); if (name == null) continue;
-    products.push({ row: r, name: String(name).trim(), code: String(g(sPro, "B" + r) || "").trim(), grams: toNum(g(sPro, "C" + r)) || 0,
-      hoursText: g(sPro, "D" + r) ?? "", qty: toNum(g(sPro, "F" + r)) || 0, size: g(sPro, "G" + r) ?? "",
-      lock: { C: sPro.isFormula("C" + r), D: sPro.isFormula("D" + r), F: sPro.isFormula("F" + r) } });
+  if (sPro) {
+    const H = {}; for (const L of LETTERS) { const v = sPro.get(L + "1"); if (v != null) H[L] = normH(v); }
+    const col = t => Object.keys(H).find(L => t(H[L])) || null;
+    const pc = { name: col(h => h === "produto") || "A", hours: col(h => h.startsWith("horas")) || "D", qty: col(h => h === "quantidade") || "F", size: col(h => h.startsWith("tamanho")) || "G", fils: [] };
+    for (let i = 1; i <= 6; i++) {
+      const code = col(h => i === 1 ? h === "codigo filamento" || h === "codigo filamento 1" : h === "codigo filamento " + i);
+      const grams = col(h => i === 1 ? h === "peso (g)" || h.startsWith("peso 1") : h.startsWith("peso " + i));
+      if (code && grams) pc.fils.push({ code, grams });
+    }
+    if (!pc.fils.length) pc.fils.push({ code: "B", grams: "C" });
+    for (let r = 2; r <= 1000; r++) {
+      const name = g(sPro, pc.name + r); if (name == null) continue;
+      const fils = pc.fils.map(f => ({ code: String(g(sPro, f.code + r) || "").trim(), grams: toNum(g(sPro, f.grams + r)) || 0 })).filter((f, i) => i === 0 || f.code || f.grams);
+      products.push({ row: r, name: String(name).trim(), fils, code: fils[0].code, grams: fils[0].grams, hoursText: g(sPro, pc.hours + r) ?? "", qty: toNum(g(sPro, pc.qty + r)) || 0, size: g(sPro, pc.size + r) ?? "",
+        lock: { C: sPro.isFormula(pc.fils[0].grams + r), D: sPro.isFormula(pc.hours + r), F: sPro.isFormula(pc.qty + r) } });
+    }
+    var proCols = pc;
   }
+  const enc = encColumns(sEnc), E = (k, r) => enc[k] ? g(sEnc, enc[k] + r) : undefined, Ef = (k, r) => !!enc[k] && sEnc.isFormula(enc[k] + r);
   const orders = [];
   for (let r = 2; r <= 5000; r++) {
-    if (g(sEnc, "A" + r) == null && g(sEnc, "B" + r) == null) continue;
-    orders.push({ row: r, date: g(sEnc, "A" + r), id: String(g(sEnc, "B" + r) ?? "").trim() || "(sem nº)", client: g(sEnc, "C" + r) || "", product: g(sEnc, "D" + r) || "",
-      code: String(g(sEnc, "E" + r) || "").trim(), qty: toNum(g(sEnc, "F" + r)) || 0, grams: toNum(g(sEnc, "G" + r)) || 0, hoursText: g(sEnc, "H" + r) ?? "",
-      labour: toNum(g(sEnc, "I" + r)) || 0, state: String(g(sEnc, "T" + r) || "").trim(), notes: g(sEnc, "V" + r) || "", doneX: toNum(g(sEnc, "Z" + r)) || 0,
-      pack: toNum(g(sEnc, "J" + r)) || 0, price: toNum(g(sEnc, "K" + r)) || 0, paid: String(g(sEnc, "U" + r) || "").trim(), recv: String(g(sEnc, "Y" + r) || "").trim(),
-      lock: { F: sEnc.isFormula("F" + r), G: sEnc.isFormula("G" + r), H: sEnc.isFormula("H" + r), T: sEnc.isFormula("T" + r), Z: sEnc.isFormula("Z" + r), U: sEnc.isFormula("U" + r), Y: sEnc.isFormula("Y" + r) } });
+    if (E("date", r) == null && E("id", r) == null && E("product", r) == null) continue;
+    const fils = enc.fils.map(f => ({ code: String(g(sEnc, f.code + r) || "").trim(), grams: toNum(g(sEnc, f.grams + r)) || 0, lock: sEnc.isFormula(f.grams + r) }))
+      .filter((f, i) => i === 0 || f.code || f.grams);
+    orders.push({ row: r, date: E("date", r), id: String(E("id", r) ?? "").trim() || "(sem nº)", client: E("client", r) || "", product: String(E("product", r) || "").trim(),
+      fils, code: fils[0] ? fils[0].code : "", grams: fils[0] ? fils[0].grams : 0, qty: toNum(E("qty", r)) || 0, hoursText: E("hours", r) ?? "",
+      labour: toNum(E("labour", r)) || 0, state: String(E("state", r) || "").trim(), notes: E("notes", r) || "", doneX: toNum(E("done", r)) || 0,
+      pack: toNum(E("pack", r)) || 0, price: toNum(E("price", r)) || 0, paid: String(E("paid", r) || "").trim(), recv: String(E("recv", r) || "").trim(),
+      passed: String(E("passed", r) || "").trim(),
+      lock: { qty: Ef("qty", r), hours: Ef("hours", r), state: Ef("state", r), done: Ef("done", r), paid: Ef("paid", r), recv: Ef("recv", r), grams: fils[0] ? fils[0].lock : false } });
   }
-  const hasDoneCol = String(g(sEnc, "Z1") || "").toLowerCase().includes("feit");
+  const hasDoneCol = !!enc.done;
+  // até onde a aba Encomendas tem fórmulas preparadas
+  const encFormulaRows = Math.max(1, ...[...sEnc.formulas].map(k => splitRef(k)[1]));
   // clientes e catálogo (preços praticados)
   const clients = [], sCli = await wb.sheet("clientes");
   // lista contínua a partir da linha 2 (abaixo da lista há uma nota de instruções)
   let clientRows = 1;
-  if (sCli) for (let r = 2; r <= 1000; r++) { const n = g(sCli, "A" + r); if (n == null || !String(n).trim()) break; clients.push({ row: r, name: String(n).trim(), contact: String(g(sCli, "C" + r) ?? "") }); clientRows = r; }
+  let clientFormulaRows = 302;
+  if (sCli) {
+    for (let r = 2; r <= 1000; r++) { const n = g(sCli, "A" + r); if (n == null || !String(n).trim()) break; clients.push({ row: r, name: String(n).trim(), contact: String(g(sCli, "C" + r) ?? "") }); clientRows = r; }
+    const fr = [...sCli.formulas].map(k => splitRef(k)[1]); if (fr.length) clientFormulaRows = Math.max(...fr);
+  }
   const catalog = [];
   for (const name of Object.keys(wb.paths).filter(n => n.startsWith("catálogo") || n.startsWith("catalogo"))) {
     const sc = await wb.sheet(name);
     for (let r = 2; r <= 1000; r++) { const n = g(sc, "A" + r), p = toNum(g(sc, "C" + r)); if (n != null && String(n).trim() && isFinite(p)) catalog.push({ name: String(n).trim(), price: p }); }
   }
-  const lastOrderRow = Math.max(1, ...Object.keys(sEnc.cells).filter(k => /^[A-K]\d+$/.test(k)).map(k => splitRef(k)[1]));
-  return { materials, purchases, tests, params, wear, wearDirect, products, orders, hasDoneCol, money, clients, clientRows, catalog, lastOrderRow,
+  const lastOrderRow = Math.max(1, ...orders.map(o => o.row));
+  return { proCols: typeof proCols !== "undefined" ? proCols : null, materials, purchases, tests, params, wear, wearDirect, products, orders, hasDoneCol, enc, encFormulaRows, clientFormulaRows, money, clients, clientRows, catalog, lastOrderRow,
     stockInfo: { matLastRow, matFormulaRows, comLastRow, comTotalRow, comFormulas }, fileName, loadedAt: Date.now() };
 }
 
@@ -165,28 +240,32 @@ const origOf = (sheet, ref, current) => PENDING.has(`${sheet}!${ref}`) ? PENDING
 
 function editOrder(row, field, raw) {
   const o = DATA.orders.find(x => x.row === row); if (!o) return;
-  const checks = [{ ref: "B" + row, expect: o.id === "(sem nº)" ? "" : o.id }, { ref: "D" + row, expect: o.product }];
+  const C = DATA.enc, L = { qty: C.qty, grams: C.fils[0].grams, hours: C.hours, paid: C.paid, recv: C.recv, state: C.state, done: C.done || C.doneNew };
+  const checks = [{ ref: C.id + row, expect: o.id === "(sem nº)" ? "" : o.id }, { ref: C.product + row, expect: o.product }];
   const what = `${o.id} · ${o.product}`;
-  if (field === "qty") { const v = Math.max(0, Math.round(toNum(raw) || 0)); stage("Encomendas", "F" + row, v, origOf("Encomendas", "F" + row, o.qty), checks, `${what}: quantidade`); o.qty = v; if (o.doneX > v) editOrder(row, "done", v); }
-  if (field === "grams") { const v = Math.max(0, toNum(raw) || 0); stage("Encomendas", "G" + row, v, origOf("Encomendas", "G" + row, o.grams), checks, `${what}: peso`); o.grams = v; }
-  if (field === "hours") { const h = parseHours(raw), v = h ? fmtHours(h) : "0"; stage("Encomendas", "H" + row, v, origOf("Encomendas", "H" + row, o.hoursText), checks, `${what}: horas`); o.hoursText = v; }
-  if (field === "paid") { const v = raw || ""; stage("Encomendas", "U" + row, v || null, origOf("Encomendas", "U" + row, o.paid || null), checks, `${what}: pago?`, "U2"); o.paid = v; }
-  if (field === "recv") { const v = raw || ""; stage("Encomendas", "Y" + row, v || null, origOf("Encomendas", "Y" + row, o.recv || null), checks, `${what}: recebido por`, "Y2"); o.recv = v; }
-  if (field === "state") { const v = raw || ""; stage("Encomendas", "T" + row, v || null, origOf("Encomendas", "T" + row, o.state), checks, `${what}: estado`); o.state = v; }
+  const ref = f => L[f] + row;
+  if (field === "qty") { const v = Math.max(0, Math.round(toNum(raw) || 0)); stage("Encomendas", ref("qty"), v, origOf("Encomendas", ref("qty"), o.qty), checks, `${what}: quantidade`); o.qty = v; if (o.doneX > v) editOrder(row, "done", v); }
+  if (field === "grams") { const v = Math.max(0, toNum(raw) || 0); stage("Encomendas", ref("grams"), v, origOf("Encomendas", ref("grams"), o.grams), checks, `${what}: peso`); o.grams = v; if (o.fils[0]) o.fils[0].grams = v; }
+  if (field === "hours") { const h = parseHours(raw), v = h ? fmtHours(h) : "0"; stage("Encomendas", ref("hours"), v, origOf("Encomendas", ref("hours"), o.hoursText), checks, `${what}: horas`); o.hoursText = v; }
+  if (field === "paid") { const v = raw || ""; stage("Encomendas", ref("paid"), v || null, origOf("Encomendas", ref("paid"), o.paid || null), checks, `${what}: pago?`, L.paid + "2"); o.paid = v; }
+  if (field === "recv") { const v = raw || ""; stage("Encomendas", ref("recv"), v || null, origOf("Encomendas", ref("recv"), o.recv || null), checks, `${what}: recebido por`, L.recv + "2"); o.recv = v; }
+  if (field === "passed" && C.passed) { const v = raw || ""; stage("Encomendas", C.passed + row, v || null, origOf("Encomendas", C.passed + row, o.passed || null), checks, `${what}: passado p/ conta do negócio`, C.passed + "2"); o.passed = v; }
+  if (field === "state") { const v = raw || ""; stage("Encomendas", ref("state"), v || null, origOf("Encomendas", ref("state"), o.state), checks, `${what}: estado`); o.state = v; }
   if (field === "done") {
     const v = Math.min(o.qty, Math.max(0, Math.round(toNum(raw) || 0)));
-    stage("Encomendas", "Z" + row, v || null, origOf("Encomendas", "Z" + row, o.doneX || null), checks, `${what}: peças feitas`, "Y" + row);
+    stage("Encomendas", ref("done"), v || null, origOf("Encomendas", ref("done"), o.doneX || null), checks, `${what}: peças feitas`, L.recv ? L.recv + row : null);
     o.doneX = v;
-    if (!DATA.hasDoneCol) stage("Encomendas", "Z1", "Já feitas", null, [], "Cabeçalho da coluna Z (Já feitas)", "Y1");
+    if (!DATA.hasDoneCol) stage("Encomendas", L.done + "1", "Já feitas", null, [], "Cabeçalho da coluna Já feitas", L.recv + "1");
   }
   savePending();
 }
 function editProduct(row, field, raw) {
   const p = DATA.products.find(x => x.row === row); if (!p) return;
-  const checks = [{ ref: "A" + row, expect: p.name }], what = `Produto ${p.name} (${p.code})`;
-  if (field === "grams") { const v = Math.max(0, toNum(raw) || 0); stage("Produtos", "C" + row, v, origOf("Produtos", "C" + row, p.grams), checks, `${what}: peso`); p.grams = v; }
-  if (field === "hours") { const h = parseHours(raw), v = h ? fmtHours(h) : "0"; stage("Produtos", "D" + row, v, origOf("Produtos", "D" + row, p.hoursText), checks, `${what}: horas`); p.hoursText = v; }
-  if (field === "qty") { const v = Math.max(0, Math.round(toNum(raw) || 0)); stage("Produtos", "F" + row, v, origOf("Produtos", "F" + row, p.qty), checks, `${what}: quantidade`); p.qty = v; }
+  const pc = DATA.proCols || { name: "A", hours: "D", qty: "F", fils: [{ grams: "C" }] }, G = pc.fils[0].grams, Hh = pc.hours, Q = pc.qty;
+  const checks = [{ ref: pc.name + row, expect: p.name }], what = `Produto ${p.name} (${p.code})`;
+  if (field === "grams") { const v = Math.max(0, toNum(raw) || 0); stage("Produtos", G + row, v, origOf("Produtos", G + row, p.grams), checks, `${what}: peso`); p.grams = v; if (p.fils && p.fils[0]) p.fils[0].grams = v; }
+  if (field === "hours") { const h = parseHours(raw), v = h ? fmtHours(h) : "0"; stage("Produtos", Hh + row, v, origOf("Produtos", Hh + row, p.hoursText), checks, `${what}: horas`); p.hoursText = v; }
+  if (field === "qty") { const v = Math.max(0, Math.round(toNum(raw) || 0)); stage("Produtos", Q + row, v, origOf("Produtos", Q + row, p.qty), checks, `${what}: quantidade`); p.qty = v; }
 }
 function editParam(key, raw) {
   const def = PARAMS.find(p => p.key === key), p = DATA.params[key]; if (!p || p.row == null) return;
@@ -210,10 +289,17 @@ function editWearDirect(raw) {
 // cálculos
 // =====================================================================
 function settings() {
-  const P = DATA.params, wearH = DATA.wear.length ? sum(DATA.wear, w => w.hours > 0 ? w.cost / w.hours : 0) : DATA.wearDirect.value;
-  return { basis: localStorage.getItem("prod3d.basis") || "max", fail: P.fail.value, rate: P.rate.value, watts: P.watts.value, kwh: P.kwh.value, vat: P.vat.value, wear: wearH };
+  const P = DATA.params;
+  // se o Excel tem "Custo da máquina por hora", é esse valor que conta (luz + desgaste juntos), como nas fórmulas do Excel
+  const machine = P.machine && P.machine.row != null;
+  // quando o Excel tem a conta detalhada (depreciação + eletricidade + outros), refaz-se aqui para as alterações contarem logo
+  const detail = machine && P.mLife && P.mLife.row != null && P.mWatts && P.mWatts.row != null;
+  const machineH = detail ? (P.mLife.value > 0 ? (P.mPrinter.value - P.mResale.value) / P.mLife.value : 0) + P.mWatts.value / 1000 * P.kwh.value + (P.mOther.row != null ? P.mOther.value : 0) : machine ? P.machine.value : 0;
+  const wearH = machine ? machineH : DATA.wear.length ? sum(DATA.wear, w => w.hours > 0 ? w.cost / w.hours : 0) : DATA.wearDirect.value;
+  return { basis: localStorage.getItem("prod3d.basis") || "avg", fail: P.fail.value, rate: P.rate.value, watts: P.watts.value, kwh: P.kwh.value, vat: P.vat.value,
+    wear: wearH, machine, machineDetail: detail, margin: P.margin ? P.margin.value : 0 };
 }
-const elecPerHour = s => s.watts / 1000 * s.kwh * (1 + s.vat);
+const elecPerHour = s => s.machine ? 0 : s.watts / 1000 * s.kwh * (1 + s.vat);
 function priceFor(code, basis) {
   const list = DATA.purchases.filter(p => p.code === code && isFinite(p.price)); if (!list.length) return null;
   if (basis === "avg") { const q = sum(list, p => p.qty || 1); return sum(list, p => (p.qty || 1) * p.price) / q; }
@@ -228,13 +314,23 @@ function pieceCost(code, grams, hours, labourMin, s) {
   const fil = gUsed * perKg / 1000, elec = hours * elecPerHour(s), wear = hours * s.wear, labour = labourMin / 60 * s.rate;
   return { m, bob, perKg, gUsed, fil, elec, wear, labour, total: fil + elec + wear + labour, noPrice: !!m && bob == null };
 }
+// custo de uma linha de encomenda por peça: todas as cores + máquina + mão-de-obra (embalagem à parte)
+function lineCost(o, s) {
+  const fils = (o.fils && o.fils.length ? o.fils : [{ code: o.code, grams: o.grams }]).filter((f, i) => i === 0 || f.code || f.grams);
+  const parts = fils.map(f => ({ ...f, ...pieceCost(f.code, f.grams, 0, 0, s) })), mach = pieceCost("", 0, parseHours(o.hoursText), o.labour || 0, s);
+  const fil = sum(parts, p => p.fil);
+  return { parts, m: parts[0] ? parts[0].m : null, fil, elec: mach.elec, wear: mach.wear, labour: mach.labour, total: fil + mach.elec + mach.wear + mach.labour,
+    gUsed: sum(parts, p => p.gUsed), grams: sum(parts, p => p.grams || 0), noPrice: parts.some(p => p.noPrice) };
+}
+const filsOf = o => o.fils && o.fils.length ? o.fils : [{ code: o.code, grams: o.grams }];
+const gramsFor = (o, code) => sum(filsOf(o).filter(f => f.code === code), f => f.grams || 0);
 const orderState = o => o.state || "Sem estado";
 const orderDone = o => FINISHED.has(o.state) ? o.qty : Math.min(o.qty, o.doneX || 0);
 // filamento que está fisicamente na prateleira: comprado − peças já impressas − testes
 function shelfG(code, s) {
   const m = matByCode(code); if (!m) return NaN;
   const bought = sum(DATA.purchases.filter(p => p.code === code), p => p.qty) * m.kg * 1000;
-  const printed = sum(DATA.orders.filter(o => o.code === code && o.state !== "Cancelada"), o => orderDone(o) * o.grams * (1 + s.fail));
+  const printed = sum(DATA.orders.filter(o => o.state !== "Cancelada"), o => orderDone(o) * gramsFor(o, code) * (1 + s.fail));
   const tests = sum(DATA.tests.filter(t => t.code === code), t => t.grams);
   return bought - printed - tests;
 }
@@ -247,7 +343,7 @@ function stockPill(st, need, m) {
 const COM_C = n => `IF($B${n}="","",IFERROR(INDEX(Materiais!$B$2:$B$98,MATCH($B${n},Materiais!$A$2:$A$98,0))&" "&INDEX(Materiais!$D$2:$D$98,MATCH($B${n},Materiais!$A$2:$A$98,0))&" ("&INDEX(Materiais!$C$2:$C$98,MATCH($B${n},Materiais!$A$2:$A$98,0))&")","⚠ Código não existe"))`;
 const COM_G = n => `IF($B${n}="","",N(E${n})*N(F${n}))`;
 let ST_INIT_FOR = null;
-function reservedG(code, s) { return sum(DATA.orders.filter(o => o.code === code && !INACTIVE.has(o.state)), o => (o.qty - orderDone(o)) * o.grams * (1 + s.fail)); }
+function reservedG(code, s) { return sum(DATA.orders.filter(o => !INACTIVE.has(o.state)), o => (o.qty - orderDone(o)) * gramsFor(o, code) * (1 + s.fail)); }
 function stockRows() {
   const s = settings();
   return DATA.materials.map(m => {
@@ -299,7 +395,7 @@ const NOT_SOLD = new Set(["Cancelada", "Orçamento"]);
 function money() {
   const s = settings(), M = DATA.money, near = (a, b) => Math.abs(a - b) < 0.006;
   const lines = DATA.orders.map(o => {
-    const c = pieceCost(o.code, o.grams, parseHours(o.hoursText), o.labour, s);
+    const c = lineCost(o, s);
     const rev = o.qty * o.price, cost = o.qty * (c.total + o.pack);
     return { o, rev, cost, profit: rev - cost, d: serialDate(o.date) };
   });
@@ -336,13 +432,28 @@ function money() {
   const textExp = expenses.filter(e => e.isText && !e.dup);
   if (textExp.length) notes.push(`${textExp.length} valor(es) das outras despesas (aba Sócios) estão escritos como texto e o Excel não os soma (${eur(sum(textExp, e => e.value))}). A app conta-os.`);
   // sócios
+  const mv = M.movements || [], isTransfer = x => normH(x.type).startsWith("transfer"), isWithdraw = x => normH(x.type).startsWith("distribui");
+  const recvBy = name => live.filter(l => l.o.paid === "Sim" && l.o.recv === name), passedBy = name => recvBy(name).filter(l => l.o.passed === "Sim");
+  const paidBy = name => sum(DATA.purchases.filter(x => x.payer === name), x => x.total) + sum(invest.filter(x => !x.dup && x.payer === name), x => x.value) + sum(expenses.filter(x => !x.dup && x.payer === name), x => x.value);
   const partners = M.partners.map(p => {
     const fil = sum(DATA.purchases.filter(x => x.payer === p.name), x => x.total);
     const eq = sum(invest.filter(x => !x.dup && x.payer === p.name), x => x.value);
     const other = sum(expenses.filter(x => !x.dup && x.payer === p.name), x => x.value);
-    const got = sum(live.filter(l => l.o.paid === "Sim" && l.o.recv === p.name), l => l.rev);
-    return { ...p, fil, eq, other, paid: fil + eq + other, got, net: fil + eq + other - got };
+    const got = sum(recvBy(p.name), l => l.rev);
+    // deu: transferências e levantamentos que saíram dele + dinheiro de clientes que passou para a conta do negócio
+    const gave = sum(mv.filter(x => x.from === p.name), x => x.value) + sum(passedBy(p.name), l => l.rev);
+    const took = sum(mv.filter(x => x.to === p.name), x => x.value);
+    return { ...p, fil, eq, other, paid: fil + eq + other, got, gave, took, net: fil + eq + other - got + gave - took };
   });
+  // quem tem o dinheiro do negócio neste momento (sócios + conta do negócio)
+  const holders = [...M.partners.map(p => p.name), ...(M.account ? [M.account] : [])].map(name => {
+    const rec = sum(recvBy(name), l => l.rev), out = paidBy(name);
+    let tr = sum(mv.filter(x => isTransfer(x) && x.to === name), x => x.value) - sum(mv.filter(x => isTransfer(x) && x.from === name), x => x.value) - sum(passedBy(name), l => l.rev);
+    if (name === M.account) tr += sum(live.filter(l => l.o.paid === "Sim" && l.o.passed === "Sim"), l => l.rev);
+    const wd = sum(mv.filter(x => isWithdraw(x) && x.from === name), x => x.value);
+    return { name, rec, out, tr, wd, hand: rec - out + tr - wd, isAccount: name === M.account };
+  });
+  const toPass = live.filter(l => l.o.paid === "Sim" && l.o.recv && l.o.recv !== M.account && l.o.passed !== "Sim" && DATA.enc.passed);
   const netTotal = sum(partners, p => p.net); partners.forEach(p => { p.share = netTotal * p.pct; p.diff = p.net - p.share; });
   const noPayer = sum(DATA.purchases.filter(x => !x.payer), x => x.total);
   const noRecv = sum(live.filter(l => l.o.paid === "Sim" && !l.o.recv), l => l.rev);
@@ -360,7 +471,7 @@ function money() {
   const yearRev = sum(sold.filter(l => l.d && l.d.getFullYear() === M.year), l => l.rev);
   const gross = sum(sold, l => l.profit), fixedAll = sum(months, m => m.fixed), testsAll = sum(tests, t => t.cost);
   const investTotal = sum(M.invest, i => i.value), net = gross - fixedAll - testsAll;
-  return { lines, orders, partners, netTotal, noPayer, noRecv, months, notes, investTotal, net, gross, fixedAll, testsAll, yearRev,
+  return { holders, toPass, lines, orders, partners, netTotal, noPayer, noRecv, months, notes, investTotal, net, gross, fixedAll, testsAll, yearRev,
     soldRev: sum(sold, l => l.rev), soldProfit: sum(sold, l => l.profit), unpaid: sum(orders, o => o.unpaid), tests, invest };
 }
 
@@ -368,9 +479,17 @@ function groupedProducts() {
   const out = []; let last = null;
   for (const p of DATA.products) {
     const h = parseHours(p.hoursText);
-    if (last && last.name === p.name && last.lastRow === p.row - 1) { last.fils.push({ code: p.code, grams: p.grams }); last.hours = Math.max(last.hours, h); last.lastRow = p.row; continue; }
-    last = { name: p.name, fils: [{ code: p.code, grams: p.grams }], hours: h, units: 1, size: p.size, lastRow: p.row }; out.push(last);
+    const pf = (p.fils || [{ code: p.code, grams: p.grams }]).filter(f => f.code || f.grams);
+    // formato antigo (uma cor por linha): linhas seguidas com o mesmo nome são o mesmo produto.
+    // formato novo (até 4 cores por linha): cada linha é um produto; nomes repetidos são variantes de cor
+    const multiCols = DATA.proCols && DATA.proCols.fils.length > 1;
+    if (!multiCols && last && last.name === p.name && last.lastRow === p.row - 1) { last.fils.push(...pf); last.hours = Math.max(last.hours, h); last.lastRow = p.row; continue; }
+    // "Quantidade" na aba Produtos = peças por prato; peso e horas são do prato inteiro
+    last = { name: p.name, fils: pf.length ? pf : [{ code: p.code, grams: p.grams }], hours: h, units: Math.max(1, Math.round(p.qty) || 1), size: p.size, lastRow: p.row }; out.push(last);
   }
+  // nomes repetidos: junta as cores ao nome para se distinguirem na lista
+  const count = {}; for (const p of out) count[p.name] = (count[p.name] || 0) + 1;
+  for (const p of out) if (count[p.name] > 1) p.label = `${p.name} (${p.fils.map(f => f.code).filter(Boolean).join(" + ")})`;
   return out;
 }
 // peças das encomendas ativas: uma linha com horas + as linhas seguintes da mesma encomenda com 0 h (mesmo prato)
