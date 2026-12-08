@@ -373,18 +373,28 @@ function orderCard(g, s) {
 $("ordList").addEventListener("click", e => {
   const t = e.target.closest("button, [data-toggle]"); if (!t) return;
   if (t.dataset.toggle != null) { const id = t.dataset.toggle; OPEN_ORDERS.has(id) ? OPEN_ORDERS.delete(id) : OPEN_ORDERS.add(id); t.closest(".order").classList.toggle("open"); return; }
-  if (t.dataset.step) { const o = DATA.orders.find(x => x.row === +t.dataset.row); editOrder(o.row, "done", orderDone(o) + +t.dataset.step); afterOrderEdit(); return; }
-  if (t.dataset.allDone) { for (const o of DATA.orders.filter(x => x.id === t.dataset.allDone && !FINISHED.has(x.state) && x.state !== "Cancelada")) editOrder(o.row, "done", o.qty); afterOrderEdit(); return; }
+  if (t.dataset.step) { const o = DATA.orders.find(x => x.row === +t.dataset.row); editOrder(o.row, "done", orderDone(o) + +t.dataset.step); afterOrderEdit(o.id); return; }
+  if (t.dataset.allDone) { for (const o of DATA.orders.filter(x => x.id === t.dataset.allDone && !FINISHED.has(x.state) && x.state !== "Cancelada")) editOrder(o.row, "done", o.qty); afterOrderEdit(t.dataset.allDone); return; }
   if (t.dataset.ready) { const id = t.dataset.ready; for (const o of DATA.orders.filter(x => x.id === id && !FINISHED.has(x.state) && x.state !== "Cancelada")) editOrder(o.row, "state", "Pronta"); afterOrderEdit(); toast(`${id} marcada como Pronta`); return; }
   if (t.matches("[data-costs]")) { const tb = t.closest(".order").querySelector("table.lines"); tb.classList.toggle("costs"); t.textContent = tb.classList.contains("costs") ? "Esconder custos" : "Ver custos detalhados"; }
 });
 $("ordList").addEventListener("change", e => {
   const t = e.target;
-  if (t.dataset.done) { editOrder(+t.dataset.done, "done", t.value); afterOrderEdit(); }
+  if (t.dataset.done) { editOrder(+t.dataset.done, "done", t.value); afterOrderEdit(DATA.orders.find(x => x.row === +t.dataset.done).id); }
   if (t.dataset.orderState) { const v = t.value; if (!v) return; for (const o of DATA.orders.filter(x => x.id === t.dataset.orderState && !o_lockT(x))) editOrder(o.row, "state", v); afterOrderEdit(); toast(`${t.dataset.orderState}: estado mudado para ${v}`); }
 });
 const o_lockT = o => o.lock && o.lock.state;
-function afterOrderEdit() { renderOrders(); updateCounts(); }
+function afterOrderEdit(id) { const msg = id ? autoState(id) : ""; renderOrders(); updateCounts(); if (msg) toast(msg, 3500); }
+// o estado acompanha as peças feitas: começa uma peça → "Em produção"; tudo feito → "Pronta"
+function autoState(id) {
+  const ls = DATA.orders.filter(o => o.id === id && o.state !== "Cancelada" && o.state !== "Entregue" && !(o.lock && o.lock.state));
+  if (!ls.length) return "";
+  const allDone = ls.every(o => o.qty > 0 && orderDone(o) >= o.qty), anyDone = ls.some(o => orderDone(o) > 0);
+  if (allDone && ls.some(o => o.state !== "Pronta")) { ls.forEach(o => { if (o.state !== "Pronta") editOrder(o.row, "state", "Pronta"); }); return `${id}: tudo feito, estado passou a Pronta`; }
+  const toStart = ls.filter(o => ["", "Sem estado", "Confirmada"].includes(o.state));
+  if (anyDone && !allDone && toStart.length) { toStart.forEach(o => editOrder(o.row, "state", "Em produção")); return `${id}: estado passou a Em produção`; }
+  return "";
+}
 $("btnPrint").onclick = () => bridge ? bridge.print() : window.print();
 
 // =====================================================================
@@ -919,7 +929,7 @@ document.querySelector('[data-page="data"]').addEventListener("change", e => {
     const row = +tr.dataset.orow; editOrder(row, t.dataset.o, t.value);
     const o = DATA.orders.find(x => x.row === row);
     if (t.dataset.o === "hours") t.value = o.hoursText;
-    if (t.dataset.o === "done") t.value = orderDone(o);
+    if (t.dataset.o === "done") { t.value = orderDone(o); const msg = autoState(o.id); if (msg) { toast(msg, 3500); renderEditOrders(); updateCounts(); return; } }
     if (t.dataset.o === "state") EDIT_KEEP.add(row);
     if (t.dataset.o === "state" || t.dataset.o === "qty") { renderEditOrders(); updateCounts(); return; }
     t.classList.toggle("changed", isPending("Encomendas", encRef(t.dataset.o, row)));
