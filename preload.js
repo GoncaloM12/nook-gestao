@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("api", {
   info: () => ipcRenderer.invoke("app:info"),
   checkUpdates: () => ipcRenderer.invoke("update:check"),
   installUpdate: () => ipcRenderer.invoke("update:install"),
+  downloadUpdate: () => ipcRenderer.invoke("update:download"),
   onUpdate: cb => ipcRenderer.on("update:status", (_e, s) => cb(s)),
   setTheme: mode => ipcRenderer.invoke("theme:set", mode),
   print: () => ipcRenderer.invoke("print"),

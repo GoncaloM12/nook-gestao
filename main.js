@@ -19,7 +19,7 @@ function sendUpdate(state, extra = {}) { if (win && !win.isDestroyed()) win.webC
 function setupUpdater() {
   if (!app.isPackaged) return;            // em desenvolvimento não há releases para comparar
   try { ({ autoUpdater } = require("electron-updater")); } catch { return; }
-  autoUpdater.autoDownload = true;
+  autoUpdater.autoDownload = false;          // só descarrega depois de o utilizador aceitar
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.on("checking-for-update", () => sendUpdate("checking"));
   autoUpdater.on("update-available", i => sendUpdate("available", { version: i.version }));
@@ -131,6 +131,7 @@ ipcMain.handle("file:saveAs", async (_e, name, data) => {
 ipcMain.on("pending:set", (_e, n) => { pendingCount = n | 0; });
 ipcMain.handle("app:info", () => ({ version: app.getVersion(), packaged: app.isPackaged, platform: process.platform }));
 ipcMain.handle("update:check", () => checkUpdates());
+ipcMain.handle("update:download", () => { if (autoUpdater) autoUpdater.downloadUpdate().catch(e => sendUpdate("error", { message: String(e.message || e).split("\n")[0] })); });
 ipcMain.handle("update:install", () => { quitting = true; if (autoUpdater) autoUpdater.quitAndInstall(); });
 ipcMain.handle("theme:set", (_e, mode) => { nativeTheme.themeSource = ["light", "dark"].includes(mode) ? mode : "system"; });
 ipcMain.handle("print", () => win.webContents.print({ printBackground: true }));
@@ -139,7 +140,7 @@ app.whenReady().then(() => {
   if (process.platform !== "darwin") Menu.setApplicationMenu(null);
   createWindow();
   setupUpdater();
-  if (autoUpdater) setTimeout(checkUpdates, 4000);
+  if (autoUpdater) { setTimeout(checkUpdates, 4000); setInterval(checkUpdates, 3 * 3600 * 1000); }   // ao abrir e de 3 em 3 horas
   app.on("activate", () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
 });
 app.on("before-quit", () => { if (!pendingCount) quitting = true; });

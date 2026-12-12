@@ -82,14 +82,24 @@ async function parseWorkbook(buf, fileName) {
   const sPro = await wb.sheet("produtos"), sEnc = await wb.sheet("encomendas"), sTes = await wb.sheet("testes e ofertas");
   if (!sMat || !sCom || !sEnc) throw new Error("Não encontrei as abas Materiais, Compras e Encomendas neste ficheiro.");
   const g = (s, r) => s ? s.get(r) : undefined;
-  const materials = [];
+  const materials = [], matDupes = [], seenMat = new Map();
   for (let r = 2; r <= 1000; r++) {
-    const code = g(sMat, "A" + r); if (code == null) continue;
+    const code = g(sMat, "A" + r); if (code == null || String(code).trim() === "") continue;
+    const ck = String(code).trim();
+    // código repetido (ex.: linhas copiadas no fim da tabela): conta só a primeira linha
+    if (seenMat.has(ck)) { matDupes.push({ code: ck, row: r, first: seenMat.get(ck) }); continue; }
+    seenMat.set(ck, r);
     materials.push({ row: r, code: String(code).trim(), type: g(sMat, "B" + r) || "", brand: g(sMat, "C" + r) || "", color: g(sMat, "D" + r) || "",
       kg: toNum(g(sMat, "E" + r)) || 1, minStock: toNum(g(sMat, "J" + r)), supplier: String(g(sMat, "F" + r) || "").trim() });
   }
   const matLastRow = Math.max(1, ...materials.map(m => m.row));
   let matFormulaRows = matLastRow; while (sMat.isFormula("I" + (matFormulaRows + 1))) matFormulaRows++;
+  // linhas livres (código vazio) que já têm as fórmulas: é aí que entram os filamentos novos
+  const matFreeRows = [];
+  for (let r = 2; r <= 1000 && matFreeRows.length < 50; r++) {
+    const a = g(sMat, "A" + r);
+    if ((a == null || String(a).trim() === "") && sMat.isFormula("I" + r)) matFreeRows.push(r);
+  }
   const purchases = [];
   for (let r = 2; r <= 3000; r++) {
     const code = g(sCom, "B" + r); if (code == null) continue;
@@ -230,7 +240,7 @@ async function parseWorkbook(buf, fileName) {
   }
   const lastOrderRow = Math.max(1, ...orders.map(o => o.row));
   return { textNums, proCols: typeof proCols !== "undefined" ? proCols : null, materials, purchases, tests, params, wear, wearDirect, products, orders, hasDoneCol, enc, encFormulaRows, clientFormulaRows, money, clients, clientRows, catalog, lastOrderRow,
-    protectedCols, stockInfo: { matLastRow, matFormulaRows, comLastRow, comTotalRow, comFormulas }, fileName, loadedAt: Date.now() };
+    protectedCols, matDupes, stockInfo: { matLastRow, matFormulaRows, matFreeRows, matTplRow: materials.length ? materials[materials.length - 1].row : 2, comLastRow, comTotalRow, comFormulas }, fileName, loadedAt: Date.now() };
 }
 
 // =====================================================================
@@ -375,9 +385,9 @@ function syncStockStaging() {
   for (const [k, ch] of [...PENDING]) if (ch.tag === "compra" || ch.tag === "material") PENDING.delete(k);
   const I = DATA.stockInfo;
   DATA.materials.filter(m => m.isNew).forEach((m, i) => {
-    const r = I.matLastRow + 1 + i, checks = [{ ref: "A" + r, expect: "" }], desc = `Filamento novo ${m.code}`;
+    const r = (I.matFreeRows || [])[i] || (I.matLastRow + 1 + i), checks = [{ ref: "A" + r, expect: "" }], desc = `Filamento novo ${m.code}`;
     const cells = { A: m.code, B: m.type, C: m.brand, D: m.color, E: m.kg, F: m.supplier, J: m.minStock };
-    for (const [col, v] of Object.entries(cells)) if (v !== "" && v != null && !(typeof v === "number" && !isFinite(v))) stage("Materiais", col + r, v, null, checks, desc, col + I.matLastRow, undefined, "material");
+    for (const [col, v] of Object.entries(cells)) if (v !== "" && v != null && !(typeof v === "number" && !isFinite(v))) stage("Materiais", col + r, v, null, checks, desc, col + (I.matTplRow || I.matLastRow), undefined, "material");
   });
   const news = DATA.purchases.filter(p => p.isNew); if (!news.length) return;
   const base = I.comLastRow + 1, from = c => c + I.comLastRow, prot = new Set((DATA.protectedCols || {}).Compras || ["C", "G"]);

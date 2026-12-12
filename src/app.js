@@ -263,6 +263,8 @@ function renderHome() {
   if (noData.length) A.push({ lvl: "warn", t: `${plural(noData.length, "linha", "linhas")} por fazer sem peso ou horas`, s: `O custo e o filamento destas ficam a 0: ${[...new Set(noData.map(o => o.id))].slice(0, 4).join(", ")}`, go: "data", sub: "orders" });
   const tn = DATA.textNums || [];
   if (tn.length) A.push({ lvl: "warn", t: `${plural(tn.length, "número escrito", "números escritos")} como texto no Excel`, s: `O Excel (e a app) contam-nos como 0: ${tn.slice(0, 3).map(x => `${x.where} "${x.text}"`).join(", ")}${tn.length > 3 ? "…" : ""}`, go: "home" });
+  const md = DATA.matDupes || [];
+  if (md.length) A.push({ lvl: "warn", t: `${plural(md.length, "filamento repetido", "filamentos repetidos")} na aba Materiais`, s: `A app conta só a primeira linha de cada código: ${md.slice(0, 3).map(x => `${x.code} (linha ${x.row}, já está na ${x.first})`).join(", ")}${md.length > 3 ? "…" : ""}`, go: "stock" });
   if (m.noPayer > .004) A.push({ lvl: "warn", t: `Compras sem "Pago por"`, s: `${eur(m.noPayer)} não entram no acerto entre sócios`, go: "stock", sub: "hist" });
   if (m.noRecv > .004) A.push({ lvl: "warn", t: `Encomendas pagas sem "Recebido por"`, s: `${eur(m.noRecv)} não entram no acerto entre sócios`, go: "data", sub: "orders" });
   const noPrice = [...new Set(DATA.orders.filter(o => !NOT_SOLD.has(o.state) && o.state !== "Cancelada" && !(o.price > 0)).map(o => o.id))].filter(id => !DATA.orders.some(o => o.id === id && o.price > 0));
@@ -634,7 +636,7 @@ $("pcAdd").onclick = () => {
     code = $("nmCode").value.trim().toUpperCase();
     if (!code || !$("nmColor").value.trim()) { toast("O filamento novo precisa de código e cor"); return; }
     if (matByCode(code)) { toast(`Já existe o código ${code}`); return; }
-    if (DATA.stockInfo.matLastRow + 1 + DATA.materials.filter(m => m.isNew).length > DATA.stockInfo.matFormulaRows) { tell("Sem linhas preparadas", "A aba Materiais não tem mais linhas com fórmulas. Estenda as fórmulas no Excel primeiro."); return; }
+    if (DATA.materials.filter(m => m.isNew).length >= (DATA.stockInfo.matFreeRows || []).length) { tell("Sem linhas preparadas", "A aba Materiais não tem mais linhas com fórmulas. Estenda as fórmulas no Excel primeiro."); return; }
     DATA.materials.push({ code, type: $("nmType").value.trim() || "PLA", brand: $("nmBrand").value.trim(), color: $("nmColor").value.trim(), kg: toNum($("nmKg").value) || 1,
       minStock: toNum($("nmMin").value), supplier: $("pcSupplier").value.trim(), isNew: true });
   }
@@ -981,12 +983,37 @@ function renderSettings() {
 }
 function renderUpdateBox() {
   const u = UPDATE, msg = {
-    idle: "Procura sozinha ao abrir a app.", checking: "A procurar…", none: "Tem a versão mais recente.", dev: "As atualizações só funcionam na app instalada.",
-    available: `Há uma versão nova (${u.version}). A descarregar…`, downloading: `A descarregar a versão nova… ${u.percent || 0}%`,
+    idle: "Procura sozinha ao abrir a app e de 3 em 3 horas.", checking: "A procurar…", none: "Tem a versão mais recente.", dev: "As atualizações só funcionam na app instalada.",
+    available: `Há uma versão nova (${u.version}).`, downloading: `A descarregar a versão nova… ${u.percent || 0}%`,
     ready: `A versão ${u.version} está pronta. Instala-se quando fechar a app, ou agora.`, error: `Não consegui verificar: ${u.message || "erro"}`,
   }[u.state] || "";
-  $("setUpdate").innerHTML = setRow(`Versão ${esc(APP_INFO.version || "—")}`, esc(msg),
-    u.state === "ready" ? `<button class="primary sm" id="setInstall">Reiniciar e atualizar</button>` : `<button class="sm" id="setCheck" ${u.state === "checking" || u.state === "downloading" ? "disabled" : ""}>Procurar atualizações</button>`);
+  const btn = u.state === "ready" ? `<button class="primary sm" id="setInstall">Reiniciar e atualizar</button>`
+    : u.state === "available" ? `<button class="primary sm" id="setDownload">Atualizar</button>`
+    : `<button class="sm" id="setCheck" ${u.state === "checking" || u.state === "downloading" ? "disabled" : ""}>Procurar atualizações</button>`;
+  $("setUpdate").innerHTML = setRow(`Versão ${esc(APP_INFO.version || "—")}`, esc(msg), btn);
+}
+// ---- aviso de versão nova: pergunta se quer atualizar
+let UPD_ACCEPTED = false, UPD_ASKED = "";
+async function startUpdate() {
+  UPD_ACCEPTED = true; UPDATE = { ...UPDATE, state: "downloading", percent: 0 }; if (CURRENT === "settings" && DATA) renderUpdateBox();
+  toast("A descarregar a versão nova…", 3000); bridge.downloadUpdate();
+}
+async function installNow() {
+  if (PENDING.size && !(await ask("Alterações por guardar", `Tem ${plural(PENDING.size, "alteração", "alterações")} por guardar. Ficam guardadas na app e voltam a aparecer depois da atualização.`, "Atualizar"))) return;
+  bridge.installUpdate();
+}
+async function onUpdateStatus(u) {
+  UPDATE = u; if (CURRENT === "settings" && DATA) renderUpdateBox();
+  if (u.state === "available" && !UPD_ACCEPTED && UPD_ASKED !== u.version) {
+    UPD_ASKED = u.version;   // pergunta uma vez por versão enquanto a app estiver aberta
+    if (await modal({ title: "Há uma versão nova", body: `Encontrei a versão ${u.version} do Nook Gestão (tem a ${APP_INFO.version || "—"}). Quer atualizar agora?\n\nSe escolher "Mais tarde", pode atualizar em Definições.`, ok: "Atualizar", cancel: "Mais tarde" })) startUpdate();
+    else toast("Pode atualizar mais tarde em Definições", 3500);
+  }
+  if (u.state === "ready" && UPD_ACCEPTED) {
+    UPD_ACCEPTED = false;
+    if (await modal({ title: "Atualização pronta", body: `A versão ${u.version} já foi descarregada. A app fecha e volta a abrir já atualizada.`, ok: "Reiniciar agora", cancel: "Ao fechar a app" })) installNow();
+    else toast(`A versão ${u.version} instala-se quando fechar a app`, 4000);
+  }
 }
 document.querySelector('[data-page="settings"]').addEventListener("click", async e => {
   const b = e.target.closest("button"); if (!b) return;
@@ -998,7 +1025,8 @@ document.querySelector('[data-page="settings"]').addEventListener("click", async
   if (b.id === "setReveal") bridge.reveal(FILE_PATH);
   if (b.id === "setBackups") bridge.openBackups();
   if (b.id === "setCheck") { if (!bridge) return; UPDATE = { state: "checking" }; renderUpdateBox(); bridge.checkUpdates(); }
-  if (b.id === "setInstall") { if (PENDING.size && !(await ask("Alterações por guardar", `Tem ${plural(PENDING.size, "alteração", "alterações")} por guardar. Ficam guardadas na app e voltam a aparecer depois da atualização.`, "Atualizar"))) return; bridge.installUpdate(); }
+  if (b.id === "setDownload") startUpdate();
+  if (b.id === "setInstall") installNow();
 });
 document.querySelector('[data-page="settings"]').addEventListener("input", e => { if (e.target.id === "setAccentCustom") { saveSettings({ accent: e.target.value }); document.querySelectorAll(".swatch").forEach(s => s.classList.remove("on")); e.target.parentElement.classList.add("on"); } });
 document.querySelector('[data-page="settings"]').addEventListener("change", e => {
@@ -1124,7 +1152,7 @@ async function start() {
   applySettings(); buildMenu();
   if (!bridge) { showWelcome("Esta página precisa de ser aberta pela app Nook Gestão."); return; }
   APP_INFO = await bridge.info();
-  bridge.onUpdate(u => { UPDATE = u; if (CURRENT === "settings" && DATA) renderUpdateBox(); if (u.state === "ready") toast(`Versão ${u.version} pronta: instala-se ao fechar a app`, 5000); });
+  bridge.onUpdate(onUpdateStatus);
   bridge.onFileChanged(async () => {
     if (!DATA) return;
     if (!PENDING.size) { if (await loadFromPath(FILE_PATH, true)) toast("O Excel foi alterado fora da app: dados atualizados"); return; }
