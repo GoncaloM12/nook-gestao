@@ -53,7 +53,8 @@ nav.menu hr { border: 0; border-top: 1px solid var(--line); margin: .5rem .4rem;
 .side-foot .fname { color: var(--ink); font-weight: 600; word-break: break-word; }
 .side-foot button { margin-top: .5rem; width: 100%; }
 
-main { min-width: 0; padding: 1.6rem 2rem 6rem; max-width: 92rem; width: 100%; }
+main { min-width: 0; padding: 1.6rem 2rem 6rem; max-width: 92rem; width: 100%; margin: 0 auto; box-sizing: border-box; }
+.narrow-page { max-width: 62rem; margin-left: auto; margin-right: auto; width: 100%; }
 .page-head { display: flex; align-items: flex-end; gap: 1rem; flex-wrap: wrap; margin-bottom: var(--gap); }
 .page-head h1 { margin: 0; font-size: 1.55rem; font-weight: 680; letter-spacing: -.01em; }
 .page-head p { margin: .2rem 0 0; color: var(--muted); }
