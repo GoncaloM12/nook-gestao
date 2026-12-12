@@ -97,8 +97,14 @@ async function parseWorkbook(buf, fileName) {
   }
   // linha do total por baixo das compras (B vazio e G com fórmula)
   const comLastRow = Math.max(1, ...purchases.map(p => p.row));
-  let comTotalRow = null; for (let r = comLastRow + 1; r <= comLastRow + 5; r++) if (sCom.get("B" + r) == null && sCom.isFormula("G" + r)) { comTotalRow = r; break; }
+  // linha do total: a primeira linha sem código cuja coluna G tem uma SOMA (fórmulas já estendidas nas linhas vazias não contam)
+  let comTotalRow = null; for (let r = comLastRow + 1; r <= 600; r++) if (sCom.get("B" + r) == null && /^\s*SUM\(/i.test(sCom.formulaText("G" + r))) { comTotalRow = r; break; }
   const comFormulas = { C: sCom.isFormula("C" + comLastRow), G: sCom.isFormula("G" + comLastRow) };
+  // colunas que a app não pode escrever (cabeçalho a preto), por aba
+  const protectedCols = {};
+  for (const [nm, sh] of [["Materiais", sMat], ["Compras", sCom], ["Encomendas", sEnc], ["Produtos", sPro], ["Clientes", await wb.sheet("clientes")]]) {
+    if (!sh) continue; protectedCols[nm] = LETTERS.filter(L => sh.isProtected(L + "2") && sh.get(L + "1") != null);
+  }
   // testes, ofertas e encomendas internas: gastam filamento e contam como custo, mas não são vendas
   const tests = [];
   async function readUsage(sheetName, kind) {
@@ -221,7 +227,7 @@ async function parseWorkbook(buf, fileName) {
   }
   const lastOrderRow = Math.max(1, ...orders.map(o => o.row));
   return { proCols: typeof proCols !== "undefined" ? proCols : null, materials, purchases, tests, params, wear, wearDirect, products, orders, hasDoneCol, enc, encFormulaRows, clientFormulaRows, money, clients, clientRows, catalog, lastOrderRow,
-    stockInfo: { matLastRow, matFormulaRows, comLastRow, comTotalRow, comFormulas }, fileName, loadedAt: Date.now() };
+    protectedCols, stockInfo: { matLastRow, matFormulaRows, comLastRow, comTotalRow, comFormulas }, fileName, loadedAt: Date.now() };
 }
 
 // =====================================================================
@@ -294,12 +300,16 @@ function settings() {
   const machine = P.machine && P.machine.row != null;
   // quando o Excel tem a conta detalhada (depreciação + eletricidade + outros), refaz-se aqui para as alterações contarem logo
   const detail = machine && P.mLife && P.mLife.row != null && P.mWatts && P.mWatts.row != null;
-  const machineH = detail ? (P.mLife.value > 0 ? (P.mPrinter.value - P.mResale.value) / P.mLife.value : 0) + P.mWatts.value / 1000 * P.kwh.value + (P.mOther.row != null ? P.mOther.value : 0) : machine ? P.machine.value : 0;
+  // eletricidade por hora: valor da app (Definições), por defeito 0,05 €/h = 200 W × 0,25 €/kWh, o pior caso
+  let app = {}; try { app = JSON.parse(localStorage.getItem("nook.settings") || "{}"); } catch {}
+  const elecH = isFinite(app.elecPerHour) && app.elecPerHour >= 0 ? app.elecPerHour : ELEC_DEFAULT;
+  const machineH = detail ? (P.mLife.value > 0 ? (P.mPrinter.value - P.mResale.value) / P.mLife.value : 0) + elecH + (P.mOther.row != null ? P.mOther.value : 0) : machine ? P.machine.value : 0;
   const wearH = machine ? machineH : DATA.wear.length ? sum(DATA.wear, w => w.hours > 0 ? w.cost / w.hours : 0) : DATA.wearDirect.value;
   return { basis: localStorage.getItem("prod3d.basis") || "avg", fail: P.fail.value, rate: P.rate.value, watts: P.watts.value, kwh: P.kwh.value, vat: P.vat.value,
-    wear: wearH, machine, machineDetail: detail, margin: P.margin ? P.margin.value : 0 };
+    wear: wearH, machine, machineDetail: detail, elecH, margin: P.margin ? P.margin.value : 0 };
 }
-const elecPerHour = s => s.machine ? 0 : s.watts / 1000 * s.kwh * (1 + s.vat);
+const ELEC_DEFAULT = 0.05;
+const elecPerHour = s => s.machine ? 0 : s.elecH;
 function priceFor(code, basis) {
   const list = DATA.purchases.filter(p => p.code === code && isFinite(p.price)); if (!list.length) return null;
   if (basis === "avg") { const q = sum(list, p => p.qty || 1); return sum(list, p => (p.qty || 1) * p.price) / q; }
@@ -340,8 +350,6 @@ function stockPill(st, need, m) {
   return st < need ? `<span class="pill bad">Prateleira ${num(st, 0)} g</span>` : st - need <= minG ? `<span class="pill warn">Prateleira ${num(st, 0)} g</span>` : `<span class="pill ok">Prateleira ${num(st, 0)} g</span>`;
 }
 
-const COM_C = n => `IF($B${n}="","",IFERROR(INDEX(Materiais!$B$2:$B$98,MATCH($B${n},Materiais!$A$2:$A$98,0))&" "&INDEX(Materiais!$D$2:$D$98,MATCH($B${n},Materiais!$A$2:$A$98,0))&" ("&INDEX(Materiais!$C$2:$C$98,MATCH($B${n},Materiais!$A$2:$A$98,0))&")","⚠ Código não existe"))`;
-const COM_G = n => `IF($B${n}="","",N(E${n})*N(F${n}))`;
 let ST_INIT_FOR = null;
 function reservedG(code, s) { return sum(DATA.orders.filter(o => !INACTIVE.has(o.state)), o => (o.qty - orderDone(o)) * gramsFor(o, code) * (1 + s.fail)); }
 function stockRows() {
@@ -369,22 +377,23 @@ function syncStockStaging() {
     for (const [col, v] of Object.entries(cells)) if (v !== "" && v != null && !(typeof v === "number" && !isFinite(v))) stage("Materiais", col + r, v, null, checks, desc, col + I.matLastRow, undefined, "material");
   });
   const news = DATA.purchases.filter(p => p.isNew); if (!news.length) return;
-  const base = I.comTotalRow || I.comLastRow + 1, from = c => c + I.comLastRow;
-  if (I.comTotalRow) {   // o total desce para depois das compras novas (primeiro, para copiar o estilo antes de a linha antiga ser usada)
-    const tr = I.comTotalRow + news.length;
-    stage("Compras", "G" + tr, null, null, [{ ref: "B" + tr, expect: "" }], "Linha do total das compras", "G" + I.comTotalRow, { formula: `SUM(G2:G${tr - 1})`, forceStyle: true }, "compra");
-  }
+  const base = I.comLastRow + 1, from = c => c + I.comLastRow, prot = new Set((DATA.protectedCols || {}).Compras || ["C", "G"]);
   news.forEach((p, k) => {
     const r = base + k, desc = `Compra ${p.code} (${fmtDate(p.date)})`;
-    const checks = [{ ref: "B" + r, expect: "" }]; if (r === I.comTotalRow) checks.push({ ref: "G" + r, isFormula: true });
-    const cells = { A: p.date, B: p.code, D: p.supplier, E: p.qty, F: p.price, H: p.notes, I: p.payer };
-    for (const [col, v] of Object.entries(cells)) if (v !== "" && v != null) stage("Compras", col + r, v, null, checks, desc, from(col), { forceStyle: true }, "compra");
-    if (p.other) stage("Compras", "C" + r, p.desc || p.code, null, checks, desc, from("C"), { forceStyle: true }, "compra");
-    else if (I.comFormulas.C) stage("Compras", "C" + r, null, null, checks, desc, from("C"), { formula: COM_C(r), forceStyle: true }, "compra");
-    if (I.comFormulas.G) stage("Compras", "G" + r, null, null, checks, desc, from("G"), { formula: COM_G(r), forceStyle: true, replaceFormula: r === I.comTotalRow }, "compra");
+    const checks = [{ ref: "B" + r, expect: "" }];
+    // artigos que não são filamento: a descrição vai para as Notas (a coluna do nome do artigo é calculada)
+    const notes = p.other && p.desc ? (p.desc + (p.notes ? " · " + p.notes : "")) : p.notes;
+    const cells = { A: p.date, B: p.code, D: p.supplier, E: p.qty, F: p.price, H: notes, I: p.payer };
+    for (const [col, v] of Object.entries(cells)) if (v !== "" && v != null && !prot.has(col)) stage("Compras", col + r, v, null, checks, desc, from(col), undefined, "compra");
   });
 }
-
+// pode acrescentar mais uma compra sem tocar na linha do total?
+function purchaseRoom() {
+  const I = DATA.stockInfo, next = I.comLastRow + 1 + DATA.purchases.filter(p => p.isNew).length;
+  if (I.comTotalRow && next >= I.comTotalRow) return `Na aba Compras, a linha do TOTAL (linha ${I.comTotalRow}) está logo a seguir às compras. A app não escreve nas células pretas, por isso não a pode mover. No Excel, insiram linhas vazias acima do total (com as fórmulas das colunas C e G arrastadas para baixo) e voltem a ler o Excel na app.`;
+  if (next > 500) return "A aba Compras chegou à linha 500.";
+  return "";
+}
 // =====================================================================
 // separador DINHEIRO (tudo calculado na app a partir dos dados; o Excel não é alterado)
 // =====================================================================

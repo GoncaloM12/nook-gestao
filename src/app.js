@@ -636,7 +636,7 @@ $("pcAdd").onclick = () => {
     DATA.materials.push({ code, type: $("nmType").value.trim() || "PLA", brand: $("nmBrand").value.trim(), color: $("nmColor").value.trim(), kg: toNum($("nmKg").value) || 1,
       minStock: toNum($("nmMin").value), supplier: $("pcSupplier").value.trim(), isNew: true });
   }
-  if (DATA.stockInfo.comTotalRow == null && DATA.stockInfo.comLastRow + DATA.purchases.filter(p => p.isNew).length + 1 > 500) { tell("Aba Compras cheia", "A aba Compras chegou à linha 500."); return; }
+  const room = purchaseRoom(); if (room) { if (v === "__new") DATA.materials = DATA.materials.filter(m => !(m.isNew && m.code === code && !DATA.purchases.some(x => x.code === m.code))); tell("Não dá para acrescentar a compra", room); return; }
   const newId = Date.now() + Math.random();
   DATA.purchases.push({ newId, code, date: isoToSerial(date), qty, price, total: qty * price, payer: $("pcPayer").value, supplier: $("pcSupplier").value.trim(), notes: $("pcNotes").value.trim(),
     name: v === "__other" ? $("pcOtherDesc").value.trim() : "", other: v === "__other", desc: v === "__other" ? $("pcOtherDesc").value.trim() : "", isNew: true });
@@ -862,8 +862,12 @@ function renderData() {
     return `<label class="f">${def.title} (${def.unit})<input type="number" step="any" data-param="${def.key}" value="${v}" ${dis ? "disabled title='Não encontrado ou é fórmula no Excel'" : ""} class="${p.row && isPending("Parâmetros", "B" + p.row) ? "changed" : ""}"></label>`;
   }).join("");
   if (s.machineDetail) {
-    const mk = ["mPrinter", "mResale", "mLife", "mWatts", "kwh", "mOther"].map(k => PARAMS.find(d => d.key === k)).filter(d => P[d.key] && P[d.key].row != null);
-    $("wearTable").innerHTML = `<div class="form">${mk.map(def => { const p = P[def.key]; return `<label class="f">${def.title} (${def.unit})<input type="number" step="any" data-param="${def.key}" value="${+(+p.value).toFixed(4)}" ${p.locked ? "disabled title='É uma fórmula no Excel'" : ""} class="${isPending("Parâmetros", "B" + p.row) ? "changed" : ""}"></label>`; }).join("")}</div>`;
+    const mk = ["mPrinter", "mResale", "mLife", "mOther"].map(k => PARAMS.find(d => d.key === k)).filter(d => P[d.key] && P[d.key].row != null);
+    const xlElec = P.mWatts.value / 1000 * P.kwh.value, same = Math.abs(xlElec - s.elecH) < 0.0005;
+    $("wearTable").innerHTML = `<div class="form">${mk.map(def => { const p = P[def.key]; return `<label class="f">${def.title} (${def.unit})<input type="number" step="any" data-param="${def.key}" value="${+(+p.value).toFixed(4)}" ${p.locked ? "disabled title='É uma fórmula no Excel'" : ""} class="${isPending("Parâmetros", "B" + p.row) ? "changed" : ""}"></label>`; }).join("")}
+      <label class="f">Eletricidade por hora (€/h)<input type="number" min="0" step="0.001" id="edElec" value="${s.elecH}"></label></div>
+      ${same ? "" : `<div class="notice info small" style="margin-top:.8rem">A app usa <b>${eur(s.elecH, 3)}/h</b> de eletricidade; o Excel está com ${num(P.mWatts.value, 0)} W × ${eur(P.kwh.value, 3)}/kWh = ${eur(xlElec, 4)}/h, por isso os custos do Excel ficam mais baixos que os da app.
+        <div style="margin-top:.5rem"><button class="sm" id="edElecSync">Passar para o Excel (200 W × 0,25 €/kWh)</button></div></div>`}`;
   } else if (s.machine) {
     $("wearTable").innerHTML = `<p class="small muted" style="margin-top:0">O vosso Excel usa um valor único para a máquina: <b>Custo da máquina por hora</b>, nos parâmetros ao lado.</p>`;
   } else if (DATA.wear.length) {
@@ -882,7 +886,7 @@ function renderData() {
 function updatePerHourSummary() {
   const s = settings();
   const P2 = DATA.params;
-  $("perHourSummary").innerHTML = s.machineDetail ? `Cada hora de impressão custa <b>${eur(s.wear, 4)}</b>: depreciação ${eur(P2.mLife.value > 0 ? (P2.mPrinter.value - P2.mResale.value) / P2.mLife.value : 0, 4)} + eletricidade ${eur(P2.mWatts.value / 1000 * P2.kwh.value, 4)}${P2.mOther.value ? " + outros " + eur(P2.mOther.value, 4) : ""}.`
+  $("perHourSummary").innerHTML = s.machineDetail ? `Cada hora de impressão custa <b>${eur(s.wear, 4)}</b>: depreciação ${eur(P2.mLife.value > 0 ? (P2.mPrinter.value - P2.mResale.value) / P2.mLife.value : 0, 4)} + eletricidade ${eur(s.elecH, 4)}${P2.mOther.value ? " + outros " + eur(P2.mOther.value, 4) : ""}.`
     : s.machine ? `Cada hora de impressão custa <b>${eur(s.wear, 3)}</b>.` : `Cada hora de impressão custa <b>${eur(elecPerHour(s) + s.wear, 3)}</b>: luz ${eur(elecPerHour(s), 4)} + desgaste ${eur(s.wear, 3)}.`;
   const t = $("wearTotal"); if (t) t.textContent = eur(s.wear, 3);
 }
@@ -913,9 +917,15 @@ function renderEditProducts() {
       <td class="num"><input class="n ${cls("F" + p.row)}" type="number" min="0" step="1" data-p="qty" value="${p.qty}" ${p.lock.F ? "disabled" : ""}></td>
       <td class="num" data-pcost>${eur(pieceCost(p.code, p.grams, parseHours(p.hoursText), 0, s).total)}</td></tr>`).join("") + `</tbody></table>` : `<div class="empty"><b>Nenhum produto encontrado</b></div>`;
 }
+document.querySelector('[data-page="data"]').addEventListener("click", e => {
+  if (e.target.id !== "edElecSync") return;
+  editParam("mWatts", "200"); editParam("kwh", "0.25"); renderData();
+  toast("Consumo 200 W e eletricidade 0,25 €/kWh por guardar no Excel");
+});
 document.querySelector('[data-page="data"]').addEventListener("change", e => {
   const t = e.target, s0 = () => settings();
   if (t.id === "edOrdAll") { renderEditOrders(); return; }
+  if (t.id === "edElec") { const v = toNum(t.value); if (isFinite(v) && v >= 0) { saveSettings({ elecPerHour: v }); renderData(); toast("Eletricidade atualizada"); } return; }
   if (t.id === "edWearDirect") { editWearDirect(t.value); t.classList.add("changed"); updatePerHourSummary(); renderEditOrders(); renderEditProducts(); return; }
   if (t.dataset.param) { editParam(t.dataset.param, t.value); t.classList.toggle("changed", isPending("Parâmetros", "B" + DATA.params[t.dataset.param].row)); updatePerHourSummary(); renderEditOrders(); renderEditProducts(); return; }
   if (t.dataset.wear) {
@@ -964,7 +974,9 @@ function renderSettings() {
     `<div style="padding-top:.9rem"><button class="sm" id="setReset">Repor o aspeto original</button></div>`;
   $("setCalc").innerHTML =
     setRow("Preço do filamento", "Que preço usar para o custo de cada grama.", `<select id="setBasis"><option value="avg">A média das compras (como o Excel)</option><option value="max">O mais alto pago (mais prudente)</option><option value="last">O da última compra</option></select>`) +
-    setRow("Parâmetros de custo", "Taxa de falha, eletricidade, mão-de-obra e desgaste.", `<button class="sm" data-go="data">Abrir em Dados</button>`);
+    setRow("Eletricidade por hora", "Por defeito 0,05 €/h: 200 W × 0,25 €/kWh, o pior caso (o real anda nos 0,017 €/h). Rever quando mudar a fatura, a impressora ou o material.",
+      `<div class="row"><input type="number" id="setElec" min="0" step="0.001" value="${settings().elecH}" style="width:7rem"> <span class="muted small">€/h</span>${settings().elecH !== ELEC_DEFAULT ? `<button class="sm" id="setElecReset">Repor 0,05</button>` : ""}</div>`) +
+    setRow("Parâmetros de custo", "Taxa de falha, mão-de-obra e desgaste da máquina.", `<button class="sm" data-go="data">Abrir em Dados</button>`);
   $("setBasis").value = settings().basis;
   $("setFile").innerHTML =
     setRow("Excel em uso", esc(FILE_PATH || "nenhum"), `<div class="row"><button class="sm" id="setOpen">Abrir outro…</button>${FILE_PATH && bridge ? `<button class="sm" id="setReveal">Mostrar na pasta</button>` : ""}</div>`) +
@@ -993,6 +1005,7 @@ document.querySelector('[data-page="settings"]').addEventListener("click", async
   if (seg) { let v = b.dataset.v; const key = seg.dataset.set; if (key === "fontSize") v = +v; if (key === "autoOpen") v = v === "true"; saveSettings({ [key]: v }); renderSettings(); return; }
   if (b.dataset.accent) { saveSettings({ accent: b.dataset.accent }); renderSettings(); return; }
   if (b.id === "setReset") { saveSettings({ theme: DEFAULT_SETTINGS.theme, accent: DEFAULT_SETTINGS.accent, fontSize: DEFAULT_SETTINGS.fontSize, density: DEFAULT_SETTINGS.density }); renderSettings(); toast("Aspeto original reposto"); }
+  if (b.id === "setElecReset") { saveSettings({ elecPerHour: ELEC_DEFAULT }); toast("Eletricidade reposta em 0,05 €/h"); }
   if (b.id === "setOpen") pickAndOpen();
   if (b.id === "setReveal") bridge.reveal(FILE_PATH);
   if (b.id === "setBackups") bridge.openBackups();
@@ -1002,6 +1015,7 @@ document.querySelector('[data-page="settings"]').addEventListener("click", async
 document.querySelector('[data-page="settings"]').addEventListener("input", e => { if (e.target.id === "setAccentCustom") { saveSettings({ accent: e.target.value }); document.querySelectorAll(".swatch").forEach(s => s.classList.remove("on")); e.target.parentElement.classList.add("on"); } });
 document.querySelector('[data-page="settings"]').addEventListener("change", e => {
   if (e.target.id === "setBasis") { localStorage.setItem("prod3d.basis", e.target.value); toast("Os custos foram recalculados"); }
+  if (e.target.id === "setElec") { const v = toNum(e.target.value); if (isFinite(v) && v >= 0) { saveSettings({ elecPerHour: v }); toast("Eletricidade atualizada: os custos foram recalculados"); } }
   if (e.target.id === "setAccentCustom") renderSettings();
 });
 
@@ -1052,9 +1066,10 @@ async function saveToExcel() {
   try {
     const changes = [...PENDING.values()];
     const r = await bridge.readFile(FILE_PATH); if (r.error) throw new Error(r.error);
-    const wb = await openWorkbook(r.data), problems = [];
-    for (const ch of changes) {
+    const wb = await openWorkbook(r.data), problems = [], blocked = [];
+    for (const ch of [...changes]) {
       const sh = await wb.sheet(ch.sheet); if (!sh) { problems.push(`Aba ${ch.sheet} não existe`); continue; }
+      if (sh.isProtected(ch.ref) || ch.opts) { blocked.push(ch); changes.splice(changes.indexOf(ch), 1); continue; }
       if (sh.isFormula(ch.ref) && !(ch.opts && ch.opts.replaceFormula)) problems.push(`${ch.sheet}!${ch.ref} é uma fórmula`);
       for (const ck of ch.checks || []) {
         if (ck.isFormula != null) { if (sh.isFormula(ck.ref) !== ck.isFormula) problems.push(`${ch.sheet}!${ck.ref}: ${ck.isFormula ? "esperava uma fórmula" : "não esperava uma fórmula"}`); continue; }
@@ -1065,6 +1080,7 @@ async function saveToExcel() {
       await tell("O Excel mudou desde que foi lido", "Não escrevi nada, para não estragar dados:\n\n• " + [...new Set(problems)].slice(0, 8).join("\n• ") + "\n\nCarregue em \"Ler o Excel de novo\" e refaça as alterações.");
       return;
     }
+    if (!changes.length) { await tell("Nada para escrever", "Todas as alterações eram em células pretas (calculadas), que a app não escreve."); PENDING.clear(); savePending(); renderAll(); return; }
     const out = await writeChanges(r.data, changes);
     await bridge.backup(r.name, r.data);
     const w = await bridge.writeFile(FILE_PATH, out); if (w.error) throw new Error(w.error);
@@ -1072,6 +1088,7 @@ async function saveToExcel() {
     PENDING.clear();
     DATA = await parseWorkbook(out, r.name); savePending(); renderAll();
     toast(`${plural(n, "alteração guardada", "alterações guardadas")} no Excel`, 4000);
+    if (blocked.length) tell("Algumas células não foram escritas", `${plural(blocked.length, "alteração era", "alterações eram")} em células pretas (calculadas) e ficaram como estavam no Excel:\n\n• ` + [...new Set(blocked.map(b => `${b.sheet}!${b.ref}`))].slice(0, 10).join("\n• "));
   } catch (e) { console.error(e); tell("Não consegui guardar", e.message); }
   finally { btn.disabled = false; btn.textContent = "Guardar no Excel"; }
 }

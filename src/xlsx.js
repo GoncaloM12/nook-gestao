@@ -81,14 +81,34 @@ async function openWorkbook(buf) {
     const target = relMap[rid]; if (!target) continue;
     paths[s.getAttribute("name").normalize("NFC").toLowerCase()] = target.startsWith("/") ? target.slice(1) : "xl/" + target;
   }
+  // cores de fundo das células (styles.xml): serve para saber que colunas são "pretas" (calculadas, proibidas à app)
+  const xfFill = [], fillBlack = [];
+  const stText = await zip.text("xl/styles.xml");
+  if (stText) {
+    const st = parseXml(stText), fillsEl = st.getElementsByTagName("fills")[0], xfsEl = st.getElementsByTagName("cellXfs")[0];
+    if (fillsEl) for (const f of fillsEl.getElementsByTagName("fill")) {
+      const pf = f.getElementsByTagName("patternFill")[0], fg = pf && pf.getElementsByTagName("fgColor")[0];
+      let black = false;
+      if (pf && pf.getAttribute("patternType") === "solid" && fg) {
+        const rgb = (fg.getAttribute("rgb") || "").toUpperCase(), theme = fg.getAttribute("theme"), tint = parseFloat(fg.getAttribute("tint") || "0");
+        if (rgb) { const a = rgb.length === 8 ? parseInt(rgb.slice(0, 2), 16) : 255, h = rgb.slice(-6); const r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
+          black = a > 0 && (0.2126 * r + 0.7152 * g + 0.0722 * b) < 60; }
+        else if (theme === "1" || theme === "3") black = tint < 0.35;   // escuro 1 / escuro 2 do tema
+      }
+      fillBlack.push(black);
+    }
+    if (xfsEl) for (const x of xfsEl.getElementsByTagName("xf")) xfFill.push(+(x.getAttribute("fillId") || 0));
+  }
+  const isBlackStyle = sIdx => sIdx != null && !!fillBlack[xfFill[sIdx]];
   const cache = {};
   async function sheet(name) {
     const path = paths[name.toLowerCase()]; if (!path) return null;
     if (cache[path]) return cache[path];
-    const doc = parseXml(await zip.text(path)), cells = {}, formulas = new Set();
+    const doc = parseXml(await zip.text(path)), cells = {}, formulas = new Set(), ftext = {}, black = new Set();
     for (const c of doc.getElementsByTagName("c")) {
       const ref = c.getAttribute("r"), t = c.getAttribute("t"), v = c.getElementsByTagName("v")[0];
-      if (c.getElementsByTagName("f").length) formulas.add(ref);
+      const fEl = c.getElementsByTagName("f")[0]; if (fEl) { formulas.add(ref); ftext[ref] = fEl.textContent || ""; }
+      if (c.hasAttribute("s") && isBlackStyle(+c.getAttribute("s"))) black.add(ref);
       let val = null;
       if (t === "s") val = v ? shared[+v.textContent] : null;
       else if (t === "inlineStr") { let s = ""; for (const tn of c.getElementsByTagName("t")) s += tn.textContent; val = s; }
@@ -97,7 +117,9 @@ async function openWorkbook(buf) {
       else val = v ? parseFloat(v.textContent) : null;
       if (val !== null && val !== "") cells[ref] = val;
     }
-    return (cache[path] = { cells, formulas, get: r => cells[r], isFormula: r => formulas.has(r) });
+    // protegida = célula a preto, ou coluna cujo cabeçalho (linha 1) é preto, ou o próprio cabeçalho de uma coluna preta
+    const isProtected = ref => { if (black.has(ref)) return true; const [col] = splitRef(ref); return black.has(col + "1"); };
+    return (cache[path] = { cells, formulas, ftext, black, get: r => cells[r], isFormula: r => formulas.has(r), formulaText: r => ftext[r] || "", isProtected });
   }
   return { zip, paths, sheet, wbText: () => zip.text("xl/workbook.xml") };
 }
