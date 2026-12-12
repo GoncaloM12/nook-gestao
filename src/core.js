@@ -74,6 +74,9 @@ function encColumns(sh) {
 let shownStates = new Set(JSON.parse(localStorage.getItem("prod3d.states") || "null") || ["Sem estado", "Confirmada", "Em produção"]);
 
 async function parseWorkbook(buf, fileName) {
+  // como a função N() e as SOMAS do Excel: um número escrito como texto ("1,20€") conta como 0
+  const textNums = [];
+  const nx = (v, where) => { if (typeof v === "number") return v; if (v != null && v !== "" && isFinite(toNum(v)) && where) textNums.push({ where, text: String(v) }); return 0; };
   const wb = await openWorkbook(buf);
   const sMat = await wb.sheet("materiais"), sCom = await wb.sheet("compras"), sPar = await wb.sheet("parâmetros");
   const sPro = await wb.sheet("produtos"), sEnc = await wb.sheet("encomendas"), sTes = await wb.sheet("testes e ofertas");
@@ -90,7 +93,7 @@ async function parseWorkbook(buf, fileName) {
   const purchases = [];
   for (let r = 2; r <= 3000; r++) {
     const code = g(sCom, "B" + r); if (code == null) continue;
-    const qty = toNum(g(sCom, "E" + r)) || 0, price = toNum(g(sCom, "F" + r)), tot = toNum(g(sCom, "G" + r));
+    const qty = nx(g(sCom, "E" + r), "Compras!E" + r), price = nx(g(sCom, "F" + r), "Compras!F" + r), totV = g(sCom, "G" + r), tot = typeof totV === "number" ? totV : NaN;
     purchases.push({ row: r, code: String(code).trim(), date: typeof g(sCom, "A" + r) === "number" ? g(sCom, "A" + r) : 0, qty, price,
       total: isFinite(tot) ? tot : qty * (price || 0), payer: String(g(sCom, "I" + r) || "").trim(), name: String(g(sCom, "C" + r) || "").trim(),
       supplier: String(g(sCom, "D" + r) || "").trim(), notes: String(g(sCom, "H" + r) || "").trim() });
@@ -115,7 +118,7 @@ async function parseWorkbook(buf, fileName) {
       cType = col(h => h === "tipo"), cDesc = col(h => h.startsWith("descri")), cId = col(h => h.startsWith("n") && h.includes("encomenda"));
     if (!cCode || !cG) return;
     for (let r = 2; r <= 3000; r++) {
-      const code = sh.get(cCode + r), gr = toNum(sh.get(cG + r)); if (code == null || !isFinite(gr)) continue;
+      const code = sh.get(cCode + r); if (code == null) continue; const gr = nx(sh.get(cG + r), sheetName + "!" + cG + r);
       tests.push({ kind, code: String(code).trim(), grams: gr, date: cDate ? sh.get(cDate + r) : null, hoursText: cH ? sh.get(cH + r) ?? "" : "",
         type: cType ? sh.get(cType + r) || "" : "", desc: (cId && sh.get(cId + r) ? sh.get(cId + r) + " · " : "") + (cDesc ? sh.get(cDesc + r) || "" : "") });
     }
@@ -136,7 +139,7 @@ async function parseWorkbook(buf, fileName) {
       else if (low.startsWith("total mensal")) money.fixedMonthly = toNum(b) || 0;
       if (low === "equipamento" && String(b ?? "").toLowerCase().startsWith("data")) { sec = "inv"; continue; }
       if (low === "sócios" && String(b ?? "").toLowerCase().startsWith("%")) { sec = "soc"; continue; }
-      if (sec === "inv") { if (low.startsWith("total")) { sec = ""; continue; } const v = toNum(g(sPar, "C" + r)); if (a && isFinite(v)) money.invest.push({ row: r, label: a, date: b, value: v, payer: String(g(sPar, "E" + r) || "").trim() }); }
+      if (sec === "inv") { if (low.startsWith("total")) { sec = ""; continue; } const raw = g(sPar, "C" + r); if (raw == null || raw === "") continue; const v = nx(raw, "Parâmetros!C" + r); if (a) money.invest.push({ row: r, label: a, date: b, value: v, payer: String(g(sPar, "E" + r) || "").trim() }); }
       if (sec === "soc") { if (!a || low.startsWith("total")) { sec = ""; continue; } money.partners.push({ name: a, pct: toNum(b) || 0 }); }
       if (low.startsWith("conta do neg") && !money.account) money.account = a;
     }
@@ -154,7 +157,7 @@ async function parseWorkbook(buf, fileName) {
         if ((from || to) && isFinite(toNum(mv))) money.movements.push({ row: r, date: g(sSoc, "G" + r), from, to, type, value: toNum(mv), notes: g(sSoc, "L" + r) || "" });
       }
       const v = g(sSoc, "C" + r); if (v == null || v === "") continue;
-      money.expenses.push({ row: r, date: g(sSoc, "A" + r), desc: g(sSoc, "B" + r) || "", value: toNum(v), isText: typeof v !== "number", payer: String(g(sSoc, "D" + r) || "").trim() });
+      money.expenses.push({ row: r, date: g(sSoc, "A" + r), desc: g(sSoc, "B" + r) || "", value: nx(v, "Sócios!C" + r), isText: typeof v !== "number", payer: String(g(sSoc, "D" + r) || "").trim() });
     }
   }
 
@@ -172,7 +175,7 @@ async function parseWorkbook(buf, fileName) {
         wear.push({ row: r, label, cost: toNum(g(sPar, "C" + r)) || 0, hours: toNum(g(sPar, "D" + r)) || 0, lockC: sPar.isFormula("C" + r), lockD: sPar.isFormula("D" + r) });
         continue;
       }
-      for (const p of PARAMS) if (low.startsWith(p.label) && params[p.key].row == null) params[p.key] = { value: toNum(g(sPar, "B" + r)) || 0, row: r, label, locked: sPar.isFormula("B" + r) };
+      for (const p of PARAMS) if (low.startsWith(p.label) && params[p.key].row == null) params[p.key] = { value: nx(g(sPar, "B" + r), "Parâmetros!B" + r), row: r, label, locked: sPar.isFormula("B" + r) };
       if (low.startsWith("desgaste") && wearDirect.row == null) wearDirect = { value: toNum(g(sPar, "B" + r)) || 0, row: r, label, locked: sPar.isFormula("B" + r) };
     }
   }
@@ -199,12 +202,12 @@ async function parseWorkbook(buf, fileName) {
   const orders = [];
   for (let r = 2; r <= 5000; r++) {
     if (E("date", r) == null && E("id", r) == null && E("product", r) == null) continue;
-    const fils = enc.fils.map(f => ({ code: String(g(sEnc, f.code + r) || "").trim(), grams: toNum(g(sEnc, f.grams + r)) || 0, lock: sEnc.isFormula(f.grams + r) }))
+    const fils = enc.fils.map(f => ({ code: String(g(sEnc, f.code + r) || "").trim(), grams: nx(g(sEnc, f.grams + r), "Encomendas!" + f.grams + r), lock: sEnc.isFormula(f.grams + r) }))
       .filter((f, i) => i === 0 || f.code || f.grams);
     orders.push({ row: r, date: E("date", r), id: String(E("id", r) ?? "").trim() || "(sem nº)", client: E("client", r) || "", product: String(E("product", r) || "").trim(),
-      fils, code: fils[0] ? fils[0].code : "", grams: fils[0] ? fils[0].grams : 0, qty: toNum(E("qty", r)) || 0, hoursText: E("hours", r) ?? "",
-      labour: toNum(E("labour", r)) || 0, state: String(E("state", r) || "").trim(), notes: E("notes", r) || "", doneX: toNum(E("done", r)) || 0,
-      pack: toNum(E("pack", r)) || 0, price: toNum(E("price", r)) || 0, paid: String(E("paid", r) || "").trim(), recv: String(E("recv", r) || "").trim(),
+      fils, code: fils[0] ? fils[0].code : "", grams: fils[0] ? fils[0].grams : 0, qty: nx(E("qty", r), "Encomendas!" + enc.qty + r), hoursText: E("hours", r) ?? "",
+      labour: nx(E("labour", r), enc.labour && "Encomendas!" + enc.labour + r), state: String(E("state", r) || "").trim(), notes: E("notes", r) || "", doneX: toNum(E("done", r)) || 0,
+      pack: nx(E("pack", r), enc.pack && "Encomendas!" + enc.pack + r), price: nx(E("price", r), enc.price && "Encomendas!" + enc.price + r), paid: String(E("paid", r) || "").trim(), recv: String(E("recv", r) || "").trim(),
       passed: String(E("passed", r) || "").trim(),
       lock: { qty: Ef("qty", r), hours: Ef("hours", r), state: Ef("state", r), done: Ef("done", r), paid: Ef("paid", r), recv: Ef("recv", r), grams: fils[0] ? fils[0].lock : false } });
   }
@@ -226,7 +229,7 @@ async function parseWorkbook(buf, fileName) {
     for (let r = 2; r <= 1000; r++) { const n = g(sc, "A" + r), p = toNum(g(sc, "C" + r)); if (n != null && String(n).trim() && isFinite(p)) catalog.push({ name: String(n).trim(), price: p }); }
   }
   const lastOrderRow = Math.max(1, ...orders.map(o => o.row));
-  return { proCols: typeof proCols !== "undefined" ? proCols : null, materials, purchases, tests, params, wear, wearDirect, products, orders, hasDoneCol, enc, encFormulaRows, clientFormulaRows, money, clients, clientRows, catalog, lastOrderRow,
+  return { textNums, proCols: typeof proCols !== "undefined" ? proCols : null, materials, purchases, tests, params, wear, wearDirect, products, orders, hasDoneCol, enc, encFormulaRows, clientFormulaRows, money, clients, clientRows, catalog, lastOrderRow,
     protectedCols, stockInfo: { matLastRow, matFormulaRows, comLastRow, comTotalRow, comFormulas }, fileName, loadedAt: Date.now() };
 }
 
@@ -301,18 +304,16 @@ function settings() {
   // quando o Excel tem a conta detalhada (depreciação + eletricidade + outros), refaz-se aqui para as alterações contarem logo
   const detail = machine && P.mLife && P.mLife.row != null && P.mWatts && P.mWatts.row != null;
   // eletricidade por hora: valor da app (Definições), por defeito 0,05 €/h = 200 W × 0,25 €/kWh, o pior caso
-  let app = {}; try { app = JSON.parse(localStorage.getItem("nook.settings") || "{}"); } catch {}
-  const elecH = isFinite(app.elecPerHour) && app.elecPerHour >= 0 ? app.elecPerHour : ELEC_DEFAULT;
+  const elecH = detail ? P.mWatts.value / 1000 * P.kwh.value : 0;   // = "Eletricidade por hora" da aba Parâmetros
   const machineH = detail ? (P.mLife.value > 0 ? (P.mPrinter.value - P.mResale.value) / P.mLife.value : 0) + elecH + (P.mOther.row != null ? P.mOther.value : 0) : machine ? P.machine.value : 0;
   const wearH = machine ? machineH : DATA.wear.length ? sum(DATA.wear, w => w.hours > 0 ? w.cost / w.hours : 0) : DATA.wearDirect.value;
-  return { basis: localStorage.getItem("prod3d.basis") || "avg", fail: P.fail.value, rate: P.rate.value, watts: P.watts.value, kwh: P.kwh.value, vat: P.vat.value,
+  return { basis: "avg", fail: P.fail.value, rate: P.rate.value, watts: P.watts.value, kwh: P.kwh.value, vat: P.vat.value,
     wear: wearH, machine, machineDetail: detail, elecH, margin: P.margin ? P.margin.value : 0 };
 }
-const ELEC_DEFAULT = 0.05;
-const elecPerHour = s => s.machine ? 0 : s.elecH;
+const elecPerHour = s => s.machine ? 0 : s.watts / 1000 * s.kwh * (1 + s.vat);
 function priceFor(code, basis) {
-  const list = DATA.purchases.filter(p => p.code === code && isFinite(p.price)); if (!list.length) return null;
-  if (basis === "avg") { const q = sum(list, p => p.qty || 1); return sum(list, p => (p.qty || 1) * p.price) / q; }
+  const list = DATA.purchases.filter(p => p.code === code); if (!list.length) return null;
+  if (basis === "avg") { const q = sum(list, p => p.qty || 0); return q ? sum(list, p => p.total || 0) / q : null; }   // = coluna "Preço médio" da aba Materiais
   if (basis === "last") return list.slice().sort((a, b) => a.date - b.date).at(-1).price;
   return Math.max(...list.map(p => p.price));
 }
@@ -336,14 +337,16 @@ const filsOf = o => o.fils && o.fils.length ? o.fils : [{ code: o.code, grams: o
 const gramsFor = (o, code) => sum(filsOf(o).filter(f => f.code === code), f => f.grams || 0);
 const orderState = o => o.state || "Sem estado";
 const orderDone = o => FINISHED.has(o.state) ? o.qty : Math.min(o.qty, o.doneX || 0);
-// filamento que está fisicamente na prateleira: comprado − peças já impressas − testes
+// stock como na aba Materiais: bobines compradas − encomendas Em produção/Pronta/Entregue (quantidade toda, com falha) − testes e ofertas
 function shelfG(code, s) {
   const m = matByCode(code); if (!m) return NaN;
   const bought = sum(DATA.purchases.filter(p => p.code === code), p => p.qty) * m.kg * 1000;
-  const printed = sum(DATA.orders.filter(o => o.state !== "Cancelada"), o => orderDone(o) * gramsFor(o, code) * (1 + s.fail));
-  const tests = sum(DATA.tests.filter(t => t.code === code), t => t.grams);
+  const printed = sum(DATA.orders.filter(o => DEDUCTED.has(o.state)), o => o.qty * gramsFor(o, code) * (1 + s.fail));
+  const tests = sum(DATA.tests.filter(t => t.code === code && t.kind !== "interna"), t => t.grams);
   return bought - printed - tests;
 }
+// filamento que uma linha ainda vai gastar (as que estão Em produção/Pronta/Entregue já foram descontadas pelo Excel)
+const toUseG = (o, code, s) => DEDUCTED.has(o.state) || o.state === "Cancelada" || o.state === "Orçamento" ? 0 : (o.qty - orderDone(o)) * gramsFor(o, code) * (1 + s.fail);
 function stockPill(st, need, m) {
   if (!isFinite(st)) return "";
   const minG = m && isFinite(m.minStock) ? m.minStock * m.kg * 1000 : 0;
@@ -351,7 +354,7 @@ function stockPill(st, need, m) {
 }
 
 let ST_INIT_FOR = null;
-function reservedG(code, s) { return sum(DATA.orders.filter(o => !INACTIVE.has(o.state)), o => (o.qty - orderDone(o)) * gramsFor(o, code) * (1 + s.fail)); }
+function reservedG(code, s) { return sum(DATA.orders, o => toUseG(o, code, s)); }
 function stockRows() {
   const s = settings();
   return DATA.materials.map(m => {
@@ -424,7 +427,7 @@ function money() {
   });
   // testes e ofertas (custo sem taxa de falha, como no Excel)
   const s0 = { ...s, fail: 0 };
-  const tests = DATA.tests.map(t => ({ ...t, d: serialDate(t.date), cost: pieceCost(t.code, t.grams, parseHours(t.hoursText), 0, s0).total }));
+  const tests = DATA.tests.filter(t => t.kind !== "interna").map(t => ({ ...t, d: serialDate(t.date), cost: pieceCost(t.code, t.grams, parseHours(t.hoursText), 0, s0).total }));
   // duplicados detetados (só nas contas da app)
   const notes = [];
   const invest = M.invest.map(i => {

@@ -261,6 +261,8 @@ function renderHome() {
   if (old.length) A.push({ lvl: "info", t: `${plural(old.length, "orçamento", "orçamentos")} sem resposta há mais de 2 semanas`, s: old.slice(0, 4).join(", "), go: "orders" });
   const noData = DATA.orders.filter(o => isWorkState(o.state) && o.qty - orderDone(o) > 0 && (!sum(filsOf(o), f => f.grams || 0) || !parseHours(o.hoursText)));
   if (noData.length) A.push({ lvl: "warn", t: `${plural(noData.length, "linha", "linhas")} por fazer sem peso ou horas`, s: `O custo e o filamento destas ficam a 0: ${[...new Set(noData.map(o => o.id))].slice(0, 4).join(", ")}`, go: "data", sub: "orders" });
+  const tn = DATA.textNums || [];
+  if (tn.length) A.push({ lvl: "warn", t: `${plural(tn.length, "número escrito", "números escritos")} como texto no Excel`, s: `O Excel (e a app) contam-nos como 0: ${tn.slice(0, 3).map(x => `${x.where} "${x.text}"`).join(", ")}${tn.length > 3 ? "…" : ""}`, go: "home" });
   if (m.noPayer > .004) A.push({ lvl: "warn", t: `Compras sem "Pago por"`, s: `${eur(m.noPayer)} não entram no acerto entre sócios`, go: "stock", sub: "hist" });
   if (m.noRecv > .004) A.push({ lvl: "warn", t: `Encomendas pagas sem "Recebido por"`, s: `${eur(m.noRecv)} não entram no acerto entre sócios`, go: "data", sub: "orders" });
   const noPrice = [...new Set(DATA.orders.filter(o => !NOT_SOLD.has(o.state) && o.state !== "Cancelada" && !(o.price > 0)).map(o => o.id))].filter(id => !DATA.orders.some(o => o.id === id && o.price > 0));
@@ -326,15 +328,15 @@ function renderOrders() {
     <div><b>${fmtHours(hoursLeft)}</b><span>de impressora em falta</span></div><div><b>${eur(sum(groups, g => g.rev))}</b><span>valor das encomendas</span></div>`;
 
   // filamento necessário (compacto)
-  const need = new Map(); for (const g of groups) for (const l of g.lines) if (l.left > 0) for (const pt of l.c.parts) if (pt.code) need.set(pt.code, (need.get(pt.code) || 0) + l.left * pt.gUsed);
+  const need = new Map(); for (const g of groups) for (const l of g.lines) for (const code of new Set(filsOf(l).map(f => f.code).filter(Boolean))) { const v = toUseG(l, code, s); if (v > 0) need.set(code, (need.get(code) || 0) + v); }
   const fil = [...need].map(([code, g]) => { const st = shelfG(code, s); return { code, g, st, m: matByCode(code), ok: !isFinite(st) || st >= g }; }).sort((a, b) => a.ok - b.ok || b.g - a.g);
   const short = fil.filter(f => !f.ok);
   $("ordFilament").innerHTML = fil.length ? `<div class="card"><details ${short.length ? "open" : ""} class="more" style="margin:0"><summary style="margin:0; color:var(--ink); font-size:1rem">
-      ${short.length ? `<span class="pill bad">Falta filamento</span> ${plural(short.length, "cor não chega", "cores não chegam")} para o que falta imprimir` : `<span class="pill ok">Filamento OK</span> chega para todas as peças em falta (${num(sum(fil, f => f.g) / 1000, 2)} kg)`}</summary>
+      ${short.length ? `<span class="pill bad">Falta filamento</span> ${plural(short.length, "cor não chega", "cores não chegam")} para as encomendas que ainda não começaram` : `<span class="pill ok">Filamento OK</span> chega para as encomendas que ainda não começaram (${num(sum(fil, f => f.g) / 1000, 2)} kg)`}</summary>
       <div class="tablewrap" style="margin-top:.8rem"><table><thead><tr><th>Filamento</th><th class="num">Falta imprimir</th><th class="num">Na prateleira</th><th class="num"></th></tr></thead><tbody>
       ${fil.map(f => `<tr><td>${dot(f.m)} <b>${esc(f.code)}</b> <span class="muted small">${esc(matLabel(f.m) || "não existe em Materiais")}</span></td><td class="num">${num(f.g, 0)} g</td><td class="num">${isFinite(f.st) ? num(f.st, 0) + " g" : "?"}</td>
         <td class="num">${f.ok ? '<span class="pill ok">Chega</span>' : `<span class="pill bad">Falta ${num(f.g - f.st, 0)} g</span>`}</td></tr>`).join("")}</tbody></table>
-      <p class="muted tiny" style="margin:.6rem 0 0">Inclui ${pct(s.fail)} de falha.</p></div></details></div>` : "";
+      <p class="muted tiny" style="margin:.6rem 0 0">Inclui ${pct(s.fail)} de falha. As encomendas Em produção, Prontas e Entregues já estão descontadas da prateleira (como na aba Materiais).</p></div></details></div>` : "";
 
   $("ordList").innerHTML = groups.length ? groups.map(g => orderCard(g, s)).join("")
     : `<div class="card empty"><b>Sem encomendas</b>${ordQuery ? "Nenhuma encomenda corresponde à pesquisa." : "Escolha outros estados nos filtros acima."}</div>`;
@@ -862,12 +864,8 @@ function renderData() {
     return `<label class="f">${def.title} (${def.unit})<input type="number" step="any" data-param="${def.key}" value="${v}" ${dis ? "disabled title='Não encontrado ou é fórmula no Excel'" : ""} class="${p.row && isPending("Parâmetros", "B" + p.row) ? "changed" : ""}"></label>`;
   }).join("");
   if (s.machineDetail) {
-    const mk = ["mPrinter", "mResale", "mLife", "mOther"].map(k => PARAMS.find(d => d.key === k)).filter(d => P[d.key] && P[d.key].row != null);
-    const xlElec = P.mWatts.value / 1000 * P.kwh.value, same = Math.abs(xlElec - s.elecH) < 0.0005;
-    $("wearTable").innerHTML = `<div class="form">${mk.map(def => { const p = P[def.key]; return `<label class="f">${def.title} (${def.unit})<input type="number" step="any" data-param="${def.key}" value="${+(+p.value).toFixed(4)}" ${p.locked ? "disabled title='É uma fórmula no Excel'" : ""} class="${isPending("Parâmetros", "B" + p.row) ? "changed" : ""}"></label>`; }).join("")}
-      <label class="f">Eletricidade por hora (€/h)<input type="number" min="0" step="0.001" id="edElec" value="${s.elecH}"></label></div>
-      ${same ? "" : `<div class="notice info small" style="margin-top:.8rem">A app usa <b>${eur(s.elecH, 3)}/h</b> de eletricidade; o Excel está com ${num(P.mWatts.value, 0)} W × ${eur(P.kwh.value, 3)}/kWh = ${eur(xlElec, 4)}/h, por isso os custos do Excel ficam mais baixos que os da app.
-        <div style="margin-top:.5rem"><button class="sm" id="edElecSync">Passar para o Excel (200 W × 0,25 €/kWh)</button></div></div>`}`;
+    const mk = ["mPrinter", "mResale", "mLife", "mWatts", "kwh", "mOther"].map(k => PARAMS.find(d => d.key === k)).filter(d => P[d.key] && P[d.key].row != null);
+    $("wearTable").innerHTML = `<div class="form">${mk.map(def => { const p = P[def.key]; return `<label class="f">${def.title} (${def.unit})<input type="number" step="any" data-param="${def.key}" value="${+(+p.value).toFixed(4)}" ${p.locked ? "disabled title='É uma fórmula no Excel'" : ""} class="${isPending("Parâmetros", "B" + p.row) ? "changed" : ""}"></label>`; }).join("")}</div>`;
   } else if (s.machine) {
     $("wearTable").innerHTML = `<p class="small muted" style="margin-top:0">O vosso Excel usa um valor único para a máquina: <b>Custo da máquina por hora</b>, nos parâmetros ao lado.</p>`;
   } else if (DATA.wear.length) {
@@ -917,15 +915,9 @@ function renderEditProducts() {
       <td class="num"><input class="n ${cls("F" + p.row)}" type="number" min="0" step="1" data-p="qty" value="${p.qty}" ${p.lock.F ? "disabled" : ""}></td>
       <td class="num" data-pcost>${eur(pieceCost(p.code, p.grams, parseHours(p.hoursText), 0, s).total)}</td></tr>`).join("") + `</tbody></table>` : `<div class="empty"><b>Nenhum produto encontrado</b></div>`;
 }
-document.querySelector('[data-page="data"]').addEventListener("click", e => {
-  if (e.target.id !== "edElecSync") return;
-  editParam("mWatts", "200"); editParam("kwh", "0.25"); renderData();
-  toast("Consumo 200 W e eletricidade 0,25 €/kWh por guardar no Excel");
-});
 document.querySelector('[data-page="data"]').addEventListener("change", e => {
   const t = e.target, s0 = () => settings();
   if (t.id === "edOrdAll") { renderEditOrders(); return; }
-  if (t.id === "edElec") { const v = toNum(t.value); if (isFinite(v) && v >= 0) { saveSettings({ elecPerHour: v }); renderData(); toast("Eletricidade atualizada"); } return; }
   if (t.id === "edWearDirect") { editWearDirect(t.value); t.classList.add("changed"); updatePerHourSummary(); renderEditOrders(); renderEditProducts(); return; }
   if (t.dataset.param) { editParam(t.dataset.param, t.value); t.classList.toggle("changed", isPending("Parâmetros", "B" + DATA.params[t.dataset.param].row)); updatePerHourSummary(); renderEditOrders(); renderEditProducts(); return; }
   if (t.dataset.wear) {
@@ -973,11 +965,8 @@ function renderSettings() {
     setRow("Ao abrir a app", "", segCtl("startPage", [["home", "Início"], ["orders", "Encomendas"], ["last", "Onde fiquei"]], SETTINGS.startPage)) +
     `<div style="padding-top:.9rem"><button class="sm" id="setReset">Repor o aspeto original</button></div>`;
   $("setCalc").innerHTML =
-    setRow("Preço do filamento", "Que preço usar para o custo de cada grama.", `<select id="setBasis"><option value="avg">A média das compras (como o Excel)</option><option value="max">O mais alto pago (mais prudente)</option><option value="last">O da última compra</option></select>`) +
-    setRow("Eletricidade por hora", "Por defeito 0,05 €/h: 200 W × 0,25 €/kWh, o pior caso (o real anda nos 0,017 €/h). Rever quando mudar a fatura, a impressora ou o material.",
-      `<div class="row"><input type="number" id="setElec" min="0" step="0.001" value="${settings().elecH}" style="width:7rem"> <span class="muted small">€/h</span>${settings().elecH !== ELEC_DEFAULT ? `<button class="sm" id="setElecReset">Repor 0,05</button>` : ""}</div>`) +
-    setRow("Parâmetros de custo", "Taxa de falha, mão-de-obra e desgaste da máquina.", `<button class="sm" data-go="data">Abrir em Dados</button>`);
-  $("setBasis").value = settings().basis;
+    setRow("Como a app calcula", "Exatamente como o Excel: preço médio das compras (aba Materiais), custo da máquina e eletricidade da aba Parâmetros, stock e lucros como nas abas Materiais e Resumo.", "") +
+    setRow("Parâmetros de custo", "Taxa de falha, mão-de-obra, consumo, preço da eletricidade e desgaste da máquina.", `<button class="sm" data-go="data">Abrir em Dados</button>`);
   $("setFile").innerHTML =
     setRow("Excel em uso", esc(FILE_PATH || "nenhum"), `<div class="row"><button class="sm" id="setOpen">Abrir outro…</button>${FILE_PATH && bridge ? `<button class="sm" id="setReveal">Mostrar na pasta</button>` : ""}</div>`) +
     setRow("Abrir sozinho", "Ao arrancar, lê logo o último Excel.", segCtl("autoOpen", [[true, "Sim"], [false, "Não"]], SETTINGS.autoOpen)) +
@@ -1005,7 +994,6 @@ document.querySelector('[data-page="settings"]').addEventListener("click", async
   if (seg) { let v = b.dataset.v; const key = seg.dataset.set; if (key === "fontSize") v = +v; if (key === "autoOpen") v = v === "true"; saveSettings({ [key]: v }); renderSettings(); return; }
   if (b.dataset.accent) { saveSettings({ accent: b.dataset.accent }); renderSettings(); return; }
   if (b.id === "setReset") { saveSettings({ theme: DEFAULT_SETTINGS.theme, accent: DEFAULT_SETTINGS.accent, fontSize: DEFAULT_SETTINGS.fontSize, density: DEFAULT_SETTINGS.density }); renderSettings(); toast("Aspeto original reposto"); }
-  if (b.id === "setElecReset") { saveSettings({ elecPerHour: ELEC_DEFAULT }); toast("Eletricidade reposta em 0,05 €/h"); }
   if (b.id === "setOpen") pickAndOpen();
   if (b.id === "setReveal") bridge.reveal(FILE_PATH);
   if (b.id === "setBackups") bridge.openBackups();
@@ -1014,8 +1002,7 @@ document.querySelector('[data-page="settings"]').addEventListener("click", async
 });
 document.querySelector('[data-page="settings"]').addEventListener("input", e => { if (e.target.id === "setAccentCustom") { saveSettings({ accent: e.target.value }); document.querySelectorAll(".swatch").forEach(s => s.classList.remove("on")); e.target.parentElement.classList.add("on"); } });
 document.querySelector('[data-page="settings"]').addEventListener("change", e => {
-  if (e.target.id === "setBasis") { localStorage.setItem("prod3d.basis", e.target.value); toast("Os custos foram recalculados"); }
-  if (e.target.id === "setElec") { const v = toNum(e.target.value); if (isFinite(v) && v >= 0) { saveSettings({ elecPerHour: v }); toast("Eletricidade atualizada: os custos foram recalculados"); } }
+
   if (e.target.id === "setAccentCustom") renderSettings();
 });
 
