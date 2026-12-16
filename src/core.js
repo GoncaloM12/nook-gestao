@@ -278,6 +278,22 @@ function editOrder(row, field, raw) {
   }
   savePending();
 }
+// peso da cor i (0 = 1.ª) de uma linha da aba Encomendas, por peça
+function editOrderFilGrams(row, i, raw) {
+  const o = DATA.orders.find(x => x.row === row), C = DATA.enc; if (!o || !C.fils[i]) return;
+  const f = filsOf(o)[i]; if (!f || f.lock) return;
+  const ref = C.fils[i].grams + row, v = Math.round(Math.max(0, toNum(raw) || 0) * 100) / 100;
+  const checks = [{ ref: C.id + row, expect: o.id === "(sem nº)" ? "" : o.id }, { ref: C.product + row, expect: o.product }];
+  stage("Encomendas", ref, v, origOf("Encomendas", ref, f.grams), checks, `${o.id} · ${o.product}: peso ${i + 1}.ª cor`);
+  f.grams = v; if (i === 0) o.grams = v; savePending();
+}
+// tamanho (mm) de um produto do catálogo (aba Produtos)
+function editProductSize(row, raw) {
+  const p = DATA.products.find(x => x.row === row), pc = DATA.proCols; if (!p || !pc || !pc.size) return;
+  const t = String(raw ?? "").trim(), v = t === "" ? null : isFinite(toNum(t)) ? toNum(t) : t;
+  stage("Produtos", pc.size + row, v, origOf("Produtos", pc.size + row, p.size === "" ? null : p.size), [{ ref: pc.name + row, expect: p.name }], `Produto ${p.name}: tamanho`);
+  p.size = v ?? ""; savePending();
+}
 // pesos/horas foram postos para as N peças juntas (ex.: prato inteiro): divide tudo por N para ficar por peça, como a aba Encomendas espera
 function splitOrderPerPiece(row, n) {
   const o = DATA.orders.find(x => x.row === row); if (!o || !(n > 1)) return false;

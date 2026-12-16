@@ -884,8 +884,49 @@ function renderData() {
     const w = DATA.wearDirect;
     $("wearTable").innerHTML = `<label class="f" style="max-width:14rem">Desgaste por hora (€)<input type="number" step="any" id="edWearDirect" value="${w.value}" ${w.row == null || w.locked ? "disabled" : ""}></label>`;
   }
-  updatePerHourSummary(); renderEditOrders(); renderEditProducts();
+  updatePerHourSummary(); renderEditOrders(); renderEditProducts(); renderEditPieces();
 }
+// ===== Peças: pesos de todas as cores, horas e tamanho por linha de encomenda
+const PIE_BATCH = new Map();   // linha -> nº de peças a que os valores escritos se referem (só no ecrã; o Excel fica sempre por peça)
+function renderPieFil() {
+  const s = settings(), codes = [...new Set(DATA.orders.flatMap(o => filsOf(o).map(f => f.code)).filter(Boolean))];
+  const rows = codes.map(code => { const m = matByCode(code), shelf = shelfG(code, s), need = reservedG(code, s); return { code, m, shelf, need }; })
+    .filter(r => r.need > 0.5).sort((a, b) => (a.shelf - a.need) - (b.shelf - b.need));
+  $("edPieFil").innerHTML = rows.length ? `<table style="margin-bottom:1rem"><thead><tr><th>Filamento</th><th class="num">Falta imprimir</th><th class="num">Na prateleira</th><th></th></tr></thead><tbody>${rows.map(r =>
+    `<tr><td>${dot(r.m)} <b>${esc(r.code)}</b> <span class="muted small">${esc(matLabel(r.m))}</span></td><td class="num">${num(r.need, 0)} g</td><td class="num">${isFinite(r.shelf) ? num(r.shelf, 0) + " g" : "–"}</td><td class="num">${r.shelf >= r.need ? '<span class="pill ok">Chega</span>' : `<span class="pill bad">Falta ${num(r.need - r.shelf, 0)} g</span>`}</td></tr>`).join("")}</tbody></table>` : "";
+}
+function renderEditPieces() {
+  if (!$("edPieces")) return;
+  const q = $("edPieSearch").value.trim().toLowerCase(), all = $("edPieAll").checked, C = DATA.enc, nF = C.fils.length;
+  const list = DATA.orders.filter(o => (all || !INACTIVE.has(o.state) || EDIT_KEEP.has(o.row)) && (!q || `${o.id} ${o.client} ${o.product} ${filsOf(o).map(f => f.code).join(" ")}`.toLowerCase().includes(q)));
+  const cls = ref => isPending("Encomendas", ref) ? "changed" : "";
+  $("edPieces").innerHTML = list.length ? `<table class="edit"><thead><tr><th>Encomenda</th><th>Peça</th><th class="num">Qtd</th><th class="num" title="Nº de peças a que os pesos e as horas escritos se referem">Valores para</th>${C.fils.map((_, i) => `<th class="num">Cor ${i + 1} (g)</th>`).join("")}<th class="num">Horas</th><th class="num">Tamanho (mm)</th><th class="num">Custo/peça</th></tr></thead><tbody>` +
+    list.map(o => {
+      const b = PIE_BATCH.get(o.row) || 1, fs = filsOf(o), L = o.lock || {}, p = DATA.products.find(x => x.name.toLowerCase() === o.product.toLowerCase()), h = parseHours(o.hoursText);
+      return `<tr data-pie="${o.row}"><td><b>${esc(o.id)}</b><span class="sub-line">${esc(o.client)}</span></td><td>${esc(o.product)}<span class="sub-line">${esc(o.state || "Sem estado")}</span></td>
+      <td class="num">${o.qty}</td>
+      <td class="num"><input class="n" type="number" min="1" step="1" data-pf="batch" value="${b}" style="width:4.5rem"> <span class="muted tiny">peça${b > 1 ? "s" : ""}</span></td>
+      ${C.fils.map((_, i) => { const f = fs[i]; if (!f || !f.code) return `<td class="num muted">–</td>`;
+        return `<td class="num"><span class="sub-line" style="justify-content:flex-end">${dot(matByCode(f.code))} ${esc(f.code)}</span><input class="n ${cls(C.fils[i].grams + o.row)}" type="number" min="0" step="any" data-pf="g${i}" value="${+(f.grams * b).toFixed(2)}" ${f.lock ? "disabled title='Fórmula no Excel'" : ""}></td>`; }).join("")}
+      <td class="num"><input class="h ${cls(C.hours + o.row)}" data-pf="hours" value="${h ? fmtHours(h * b) : ""}" placeholder="2h30" ${L.hours ? "disabled" : ""}></td>
+      <td class="num">${p ? `<input class="n ${isPending("Produtos", (DATA.proCols || {}).size + p.row) ? "changed" : ""}" data-pf="size" value="${esc(p.size)}" title="Fica no produto ${esc(p.name)} (aba Produtos)">` : `<span class="muted tiny" title="Não há nenhum produto com este nome na aba Produtos">–</span>`}</td>
+      <td class="num" data-pcost>${eur(lineCost(o, settings()).total)}</td></tr>`;
+    }).join("") + `</tbody></table>` : `<div class="empty"><b>Nenhuma peça encontrada</b></div>`;
+  renderPieFil();
+}
+$("edPieSearch").addEventListener("input", renderEditPieces);
+$("edPieAll").addEventListener("change", renderEditPieces);
+$("edPieces").addEventListener("change", e => {
+  const t = e.target, f = t.dataset.pf, tr = t.closest("[data-pie]"); if (!f || !tr) return;
+  const row = +tr.dataset.pie, o = DATA.orders.find(x => x.row === row); if (!o) return;
+  const b = PIE_BATCH.get(row) || 1;
+  if (f === "batch") { PIE_BATCH.set(row, Math.max(1, Math.round(toNum(t.value) || 1))); renderEditPieces(); return; }
+  if (f === "size") { const p = DATA.products.find(x => x.name.toLowerCase() === o.product.toLowerCase()); if (p) editProductSize(p.row, t.value); renderEditProducts(); renderEditPieces(); return; }
+  if (f === "hours") { const h = parseHours(t.value); editOrder(row, "hours", h ? fmtHours(h / b) : ""); }
+  if (f[0] === "g") editOrderFilGrams(row, +f.slice(1), (toNum(t.value) || 0) / b);
+  EDIT_KEEP.add(row); afterOrderEdit(); renderEditOrders(); renderEditPieces();
+  toast(b > 1 ? `${o.id}: guardado por peça (÷ ${b}). Falta guardar no Excel.` : `${o.id}: alterado. Falta guardar no Excel.`, 2500);
+});
 function updatePerHourSummary() {
   const s = settings();
   const P2 = DATA.params;

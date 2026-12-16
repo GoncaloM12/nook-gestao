@@ -239,7 +239,7 @@
     <!-- ================= DADOS ================= -->
     <section data-page="data" class="stack hidden">
       <div class="page-head"><div><h1>Dados</h1><p>O que mudar aqui fica a amarelo até carregar em <b>Guardar no Excel</b>.</p></div></div>
-      <div><div class="seg" id="edSeg"><button data-sub="costs" class="on">Custos</button><button data-sub="orders">Encomendas</button><button data-sub="products">Produtos</button></div></div>
+      <div><div class="seg" id="edSeg"><button data-sub="costs" class="on">Custos</button><button data-sub="pieces">Peças</button><button data-sub="orders">Encomendas</button><button data-sub="products">Produtos</button></div></div>
       <div data-edsub="costs" class="grid2">
         <div class="card"><h2>Parâmetros de custo</h2><div class="form" id="paramGrid"></div></div>
         <div class="card"><h2>Custo da máquina</h2><div class="tablewrap" id="wearTable"></div><p class="muted small" id="perHourSummary" style="margin-bottom:0"></p></div>
@@ -250,6 +250,18 @@
           <label class="inline"><input type="checkbox" id="edOrdAll"> mostrar prontas, entregues e canceladas</label>
         </div>
         <div class="tablewrap" id="edOrders"></div>
+      </div>
+      <div data-edsub="pieces" class="stack hidden">
+        <div class="card">
+          <h2>Peças</h2>
+          <p class="muted small" style="margin-top:0">Pesos de todas as cores, horas de impressão e tamanho de cada peça das encomendas. Se pesou ou fatiou várias peças juntas (ex.: o prato inteiro), ponha esse nº em <b>Valores para</b>: a app divide e guarda por peça no Excel.</p>
+          <div class="row" style="margin-bottom:.9rem">
+            <div class="search" style="flex:1; min-width:14rem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="edPieSearch" placeholder="Procurar nº, cliente, produto ou filamento"></div>
+            <label class="inline"><input type="checkbox" id="edPieAll"> mostrar prontas, entregues e canceladas</label>
+          </div>
+          <div id="edPieFil"></div>
+          <div class="tablewrap" id="edPieces"></div>
+        </div>
       </div>
       <div data-edsub="products" class="card hidden">
         <div class="search" style="margin-bottom:.9rem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="edProSearch" placeholder="Procurar produto"></div>
