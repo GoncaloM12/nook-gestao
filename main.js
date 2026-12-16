@@ -132,9 +132,18 @@ ipcMain.on("pending:set", (_e, n) => { pendingCount = n | 0; });
 ipcMain.handle("app:info", () => ({ version: app.getVersion(), packaged: app.isPackaged, platform: process.platform }));
 ipcMain.handle("update:check", () => checkUpdates());
 ipcMain.handle("update:download", () => { if (autoUpdater) autoUpdater.downloadUpdate().catch(e => sendUpdate("error", { message: String(e.message || e).split("\n")[0] })); });
-ipcMain.handle("update:install", () => { quitting = true; if (autoUpdater) autoUpdater.quitAndInstall(); });
+ipcMain.handle("update:install", () => { quitting = true; if (autoUpdater) autoUpdater.quitAndInstall(true, true); });   // instala em silêncio e volta a abrir a app
 ipcMain.handle("theme:set", (_e, mode) => { nativeTheme.themeSource = ["light", "dark"].includes(mode) ? mode : "system"; });
 ipcMain.handle("print", () => win.webContents.print({ printBackground: true }));
+
+// só uma janela da app de cada vez: clicar no ícone com a app aberta traz a janela para a frente
+if (!app.requestSingleInstanceLock()) app.quit();
+app.on("second-instance", () => {
+  if (!win || win.isDestroyed()) { if (app.isReady()) createWindow(); return; }
+  if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) win.show();
+  win.focus();
+});
 
 app.whenReady().then(() => {
   if (process.platform !== "darwin") Menu.setApplicationMenu(null);

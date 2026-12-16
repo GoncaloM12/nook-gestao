@@ -427,8 +427,9 @@ function renderNewItems() {
         <button class="ghost x" data-del-item title="Remover produto">✕</button>
       </div>
       ${it.priceFrom ? `<div class="muted tiny" style="margin-top:.3rem">Preço sugerido pelo ${esc(it.priceFrom)}</div>` : ""}
-      <details class="more" ${it.parts.some(p => !p.code) ? "open" : ""}><summary>Filamento e tempo de impressão</summary>
-      <div class="tablewrap"><table class="edit"><thead><tr><th>Filamento</th><th class="num">g por peça</th><th class="num">Horas por peça</th><th></th></tr></thead><tbody>
+      <details class="more" ${it.parts.some(p => !p.code) || (it.batch || 1) > 1 ? "open" : ""}><summary>Filamento e tempo de impressão</summary>
+      <label class="f" style="max-width:16rem; margin:.4rem 0">Pesos e horas são para quantas peças?<input data-f="batch" type="number" min="1" step="1" value="${it.batch || 1}" title="Ponha o nº de peças que pesou/fatiou juntas (ex.: 12 se o peso é do prato inteiro). A app divide e guarda por peça."></label>
+      <div class="tablewrap"><table class="edit"><thead><tr><th>Filamento</th><th class="num">${(it.batch || 1) > 1 ? `g (${it.batch} peças)` : "g por peça"}</th><th class="num">${(it.batch || 1) > 1 ? `Horas (${it.batch} peças)` : "Horas por peça"}</th><th></th></tr></thead><tbody>
       ${it.parts.map((p, j) => `<tr data-part="${j}"><td><select data-f="code"><option value="">Escolher…</option>${mats}</select></td>
         <td class="num"><input class="n" data-f="grams" type="number" min="0" step="any" value="${p.grams || ""}"></td>
         <td class="num">${j === 0 ? `<input class="h" data-f="hours" value="${p.hours ? fmtHours(p.hours) : ""}" placeholder="2h30">` : `<span class="muted tiny">mesmo prato</span>`}</td>
@@ -438,10 +439,12 @@ function renderNewItems() {
   NEW_ITEMS.forEach((it, i) => it.parts.forEach((p, j) => { const sel = $("nItems").querySelector(`[data-item="${i}"] [data-part="${j}"] select`); if (sel) sel.value = p.code; }));
   recalcNew();
 }
+// os pesos/horas do formulário podem ser de várias peças juntas (it.batch): na aba Encomendas vão sempre por peça
+function unitParts(it) { const b = Math.max(1, Math.round(it.batch || 1)), r2 = v => Math.round(v * 100) / 100; return it.parts.map(p => ({ ...p, grams: b > 1 ? r2((p.grams || 0) / b) : p.grams, hours: (p.hours || 0) / b })); }
 function newCalc() {
   const s = settings();
   const items = NEW_ITEMS.map(it => {
-    const parts = it.parts.map((p, j) => ({ ...p, c: pieceCost(p.code, p.grams, j === 0 ? p.hours : 0, 0, s) }));
+    const parts = unitParts(it).map((p, j) => ({ ...p, c: pieceCost(p.code, p.grams, j === 0 ? p.hours : 0, 0, s) }));
     const unit = sum(parts, p => p.c.total);
     return { ...it, parts, unit, cost: unit * it.qty, rev: (it.price || 0) * it.qty, hours: (parts[0] ? parts[0].hours || 0 : 0) * it.qty };
   });
@@ -481,10 +484,10 @@ $("nItems").addEventListener("input", e => {
   const t = e.target, f = t.dataset.f, box = t.closest("[data-item]"); if (!f || !box) return;
   const it = NEW_ITEMS[+box.dataset.item], tr = t.closest("[data-part]");
   if (tr) { const p = it.parts[+tr.dataset.part]; if (f === "code") p.code = t.value; if (f === "grams") p.grams = toNum(t.value) || 0; if (f === "hours") p.hours = parseHours(t.value); }
-  else { if (f === "name") it.name = t.value; if (f === "qty") it.qty = Math.max(0, Math.round(toNum(t.value) || 0)); if (f === "price") { it.price = toNum(t.value) || 0; it.priceFrom = ""; } }
+  else { if (f === "batch") it.batch = Math.max(1, Math.round(toNum(t.value) || 1)); if (f === "name") it.name = t.value; if (f === "qty") it.qty = Math.max(0, Math.round(toNum(t.value) || 0)); if (f === "price") { it.price = toNum(t.value) || 0; it.priceFrom = ""; } }
   recalcNew();
 });
-$("nItems").addEventListener("change", e => { if (e.target.dataset.f === "hours") { const tr = e.target.closest("[data-part]"), it = NEW_ITEMS[+e.target.closest("[data-item]").dataset.item]; const h = it.parts[+tr.dataset.part].hours; e.target.value = h ? fmtHours(h) : ""; } if (e.target.dataset.f === "code") recalcNew(); });
+$("nItems").addEventListener("change", e => { if (e.target.dataset.f === "hours") { const tr = e.target.closest("[data-part]"), it = NEW_ITEMS[+e.target.closest("[data-item]").dataset.item]; const h = it.parts[+tr.dataset.part].hours; e.target.value = h ? fmtHours(h) : ""; } if (e.target.dataset.f === "code") recalcNew(); if (e.target.dataset.f === "batch") renderNewItems(); });
 $("nItems").addEventListener("click", e => {
   const b = e.target.closest("button"), box = e.target.closest("[data-item]"); if (!box || !b) return;
   const i = +box.dataset.item;
@@ -498,7 +501,7 @@ $("nAddProduct").onclick = () => {
   const v = $("nProduct").value; if (v === "") { toast("Escolha um produto da lista"); return; }
   const p = groupedProducts()[+v], sp = suggestPrice(p.name);
   const u = p.units || 1, r2 = v => Math.round(v * 100) / 100;
-  NEW_ITEMS.push({ name: p.name, qty: 1, price: sp.price, priceFrom: sp.from + (u > 1 ? ` · valores por peça (prato de ${u})` : ""), parts: p.fils.map((f, j) => ({ code: f.code, grams: r2(f.grams / u), hours: j === 0 ? p.hours / u : 0 })) });
+  NEW_ITEMS.push({ name: p.name, qty: 1, price: sp.price, priceFrom: sp.from, batch: u, parts: p.fils.map((f, j) => ({ code: f.code, grams: r2(f.grams), hours: j === 0 ? p.hours : 0 })) });
   $("nProduct").value = ""; renderNewItems();
 };
 $("nAddFree").onclick = () => { NEW_ITEMS.push({ name: "", qty: 1, price: 0, priceFrom: "", parts: [{ code: "", grams: 0, hours: 0 }] }); renderNewItems(); };
@@ -514,13 +517,13 @@ $("nSubmit").onclick = async () => {
   const state = $("nState").value, paid = $("nPaid").value, recv = $("nRecv").value, notes = $("nNotes").value.trim();
   // cada linha do Excel leva até N cores (colunas Filamento 1…N); se um produto tiver mais cores, continua na linha seguinte
   const C = DATA.enc, per = C.fils.length;
-  const lines = NEW_ITEMS.flatMap(it => { const out = []; for (let k = 0; k < it.parts.length; k += per) out.push({ it, parts: it.parts.slice(k, k + per), first: k === 0 }); return out; });
+  const lines = NEW_ITEMS.flatMap(it => { const up = unitParts(it), out = []; for (let k = 0; k < up.length; k += per) out.push({ it, up, parts: up.slice(k, k + per), first: k === 0 }); return out; });
   const row = Math.max(DATA.lastOrderRow, ...DATA.orders.map(o => o.row)) + 1, limit = DATA.encFormulaRows || 501;
   if (row + lines.length - 1 > limit) { tell("Sem linhas preparadas", `A aba Encomendas só tem fórmulas até à linha ${limit} e esta encomenda ia até à linha ${row + lines.length - 1}. Estenda as fórmulas no Excel primeiro.`); return; }
   const known = findClient(client);
-  lines.forEach(({ it, parts, first }, k) => {
+  lines.forEach(({ it, up, parts, first }, k) => {
     const r = row + k, checks = [C.date, C.id, C.product].map(c => ({ ref: c + r, expect: "" })), desc = `Nova encomenda ${id}: ${it.name}`;
-    const h0 = it.parts[0] ? it.parts[0].hours : 0, hoursText = first ? (h0 ? fmtHours(h0) : "0") : "0", price = first ? it.price || 0 : 0;
+    const h0 = up[0] ? up[0].hours : 0, hoursText = first ? (h0 ? fmtHours(h0) : "0") : "0", price = first ? it.price || 0 : 0;
     const cells = { [C.date]: serial, [C.id]: id, [C.client]: known ? known.name : client, [C.product]: it.name.trim(), [C.qty]: it.qty, [C.hours]: hoursText,
       [C.price]: price, [C.state]: state, [C.paid]: paid, [C.notes]: first ? notes : "", [C.recv]: recv };
     parts.forEach((p, i) => { cells[C.fils[i].code] = p.code; cells[C.fils[i].grams] = p.grams; });
@@ -897,7 +900,7 @@ function renderEditOrders() {
   $("edOrders").innerHTML = list.length ? `<table class="edit"><thead><tr><th>Encomenda</th><th>Produto</th><th class="num">Qtd</th><th class="num">Peso 1.ª cor (g)</th><th class="num">Horas</th><th class="num">Feitas</th><th>Estado</th><th class="num">Custo/peça</th></tr></thead><tbody>` +
     list.map(o => {
       const c = lineCost(o, s), multi = filsOf(o).filter(f => f.code).length > 1, L = o.lock || {};
-      return `<tr data-orow="${o.row}"><td><b>${esc(o.id)}</b><span class="sub-line">${esc(o.client)}</span></td><td>${esc(o.product)}<span class="sub-line">${filsLabel(o, multi)}</span></td>
+      return `<tr data-orow="${o.row}"><td><b>${esc(o.id)}</b><span class="sub-line">${esc(o.client)}</span></td><td>${esc(o.product)}<span class="sub-line">${filsLabel(o, multi)}</span>${o.qty > 1 && !L.grams && filsOf(o).some(f => f.grams > 0) ? `<button class="ghost sm" data-split="${o.row}" title="Use se os pesos e as horas que pôs são das ${o.qty} peças juntas">÷ ${o.qty} peças</button>` : ""}</td>
       <td class="num"><input class="n ${cls(encRef("qty", o.row))}" type="number" min="0" step="1" data-o="qty" value="${o.qty}" ${L.qty ? "disabled" : ""}></td>
       <td class="num"><input class="n ${cls(encRef("grams", o.row))}" type="number" min="0" step="any" data-o="grams" value="${o.grams}" ${L.grams ? "disabled" : ""} title="${multi ? "Peso da 1.ª cor" : "Peso por peça"}"></td>
       <td class="num"><input class="h ${cls(encRef("hours", o.row))}" data-o="hours" value="${esc(o.hoursText)}" ${L.hours ? "disabled" : ""}></td>
@@ -917,6 +920,14 @@ function renderEditProducts() {
       <td class="num"><input class="n ${cls("F" + p.row)}" type="number" min="0" step="1" data-p="qty" value="${p.qty}" ${p.lock.F ? "disabled" : ""}></td>
       <td class="num" data-pcost>${eur(pieceCost(p.code, p.grams, parseHours(p.hoursText), 0, s).total)}</td></tr>`).join("") + `</tbody></table>` : `<div class="empty"><b>Nenhum produto encontrado</b></div>`;
 }
+$("edOrders").addEventListener("click", async e => {
+  const b = e.target.closest("[data-split]"); if (!b) return;
+  const row = +b.dataset.split, o = DATA.orders.find(x => x.row === row); if (!o) return;
+  const n = o.qty, list = filsOf(o).filter(f => f.code && f.grams > 0).map(f => `${f.code}: ${num(f.grams, 1)} g → ${num(f.grams / n, 2)} g`).join("<br>");
+  const h = parseHours(o.hoursText);
+  if (!(await modal({ title: `Dividir ${o.id} por ${n} peças?`, html: `<div class="body">Use quando os pesos${h ? " e as horas" : ""} são das ${n} peças juntas. Passam a ser por peça:<br>${esc(list).replace(/&lt;br&gt;/g, "<br>")}${h ? `<br>Horas: ${fmtHours(h)} → ${fmtHours(h / n)}` : ""}</div>`, ok: "Dividir" }))) return;
+  splitOrderPerPiece(row, n); EDIT_KEEP.add(row); afterOrderEdit(); renderEditOrders(); toast(`${o.id}: pesos e horas passaram a ser por peça. Falta guardar no Excel.`, 3500);
+});
 document.querySelector('[data-page="data"]').addEventListener("change", e => {
   const t = e.target, s0 = () => settings();
   if (t.id === "edOrdAll") { renderEditOrders(); return; }

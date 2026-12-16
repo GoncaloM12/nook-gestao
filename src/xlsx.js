@@ -81,6 +81,15 @@ async function openWorkbook(buf) {
     const target = relMap[rid]; if (!target) continue;
     paths[s.getAttribute("name").normalize("NFC").toLowerCase()] = target.startsWith("/") ? target.slice(1) : "xl/" + target;
   }
+  // abas gigantes (ex.: fórmulas arrastadas até à linha 1 048 576) rebentam a memória: avisa antes de tentar ler
+  const LIMIT = 40 * 1024 * 1024;
+  for (const s of wb.getElementsByTagName("sheet")) {
+    const pth = paths[s.getAttribute("name").normalize("NFC").toLowerCase()], e = zip.entries.find(x => x.name === pth);
+    if (e && e.usize > LIMIT) {
+      const err = new Error(`A aba "${s.getAttribute("name")}" está enorme (${Math.round(e.usize / 1048576)} MB por dentro). Normalmente é porque há fórmulas ou formatação arrastadas até ao fim da folha (linha 1 048 576). No Excel, apague as linhas vazias a seguir aos dados nessa aba (selecione a primeira linha vazia, Ctrl+Shift+Seta para baixo, botão direito → Eliminar), grave e volte a abrir na app.`);
+      err.bigSheet = true; throw err;
+    }
+  }
   // cores de fundo das células (styles.xml): serve para saber que colunas são "pretas" (calculadas, proibidas à app)
   const xfFill = [], fillBlack = [];
   const stText = await zip.text("xl/styles.xml");

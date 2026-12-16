@@ -278,6 +278,21 @@ function editOrder(row, field, raw) {
   }
   savePending();
 }
+// pesos/horas foram postos para as N peças juntas (ex.: prato inteiro): divide tudo por N para ficar por peça, como a aba Encomendas espera
+function splitOrderPerPiece(row, n) {
+  const o = DATA.orders.find(x => x.row === row); if (!o || !(n > 1)) return false;
+  const C = DATA.enc, r2 = v => Math.round(v * 100) / 100;
+  const checks = [{ ref: C.id + row, expect: o.id === "(sem nº)" ? "" : o.id }, { ref: C.product + row, expect: o.product }], what = `${o.id} · ${o.product}`;
+  filsOf(o).forEach((f, i) => {
+    if (!f.code || !(f.grams > 0) || !C.fils[i] || (i === 0 && o.lock && o.lock.grams)) return;
+    const ref = C.fils[i].grams + row, v = r2(f.grams / n);
+    stage("Encomendas", ref, v, origOf("Encomendas", ref, f.grams), checks, `${what}: peso ${i + 1}.ª cor por peça`);
+    f.grams = v; if (i === 0) o.grams = v;
+  });
+  const h = parseHours(o.hoursText);
+  if (h && !(o.lock && o.lock.hours)) { const v = fmtHours(h / n); stage("Encomendas", C.hours + row, v, origOf("Encomendas", C.hours + row, o.hoursText), checks, `${what}: horas por peça`); o.hoursText = v; }
+  savePending(); return true;
+}
 function editProduct(row, field, raw) {
   const p = DATA.products.find(x => x.row === row); if (!p) return;
   const pc = DATA.proCols || { name: "A", hours: "D", qty: "F", fils: [{ grams: "C" }] }, G = pc.fils[0].grams, Hh = pc.hours, Q = pc.qty;
